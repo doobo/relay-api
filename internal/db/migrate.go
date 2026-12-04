@@ -88,6 +88,8 @@ CREATE TABLE IF NOT EXISTS api_configs (
   stream_max_body_mb INTEGER NOT NULL DEFAULT 8,
   /* Opt-in: send http:// upstream requests as cleartext HTTP/2 (h2c). */
   upstream_h2c INTEGER NOT NULL DEFAULT 0,
+  /* Opt-in: forward every client header (Authorization, Cookie, ...) on /free. */
+  pass_through_headers INTEGER NOT NULL DEFAULT 0,
   /* Mount point: 'open' (API key required) or 'free' (public). */
   route TEXT DEFAULT 'open',
   enabled INTEGER DEFAULT 1,
@@ -240,6 +242,12 @@ func Migrate(db *sql.DB) error {
 		}
 		// Added with the per-config h2c upstream option (default off).
 		if err := ensureColumn(tx, "api_configs", "upstream_h2c", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		// Added with the opt-in /free client-header passthrough (default off:
+		// the relay's header filter keeps Authorization/Cookie away from the
+		// upstream unless a config explicitly asks for them).
+		if err := ensureColumn(tx, "api_configs", "pass_through_headers", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 			return err
 		}
 		// Added with account roles; pre-existing accounts were full admins.

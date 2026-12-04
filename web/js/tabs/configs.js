@@ -109,6 +109,12 @@ function openConfigDialog(mode, cfg) {
   form.dataset.mode = mode;
   form.dataset.id = cfg ? String(cfg.id) : "";
 
+  // The "clear stored key" control only makes sense when editing a config that
+  // already has a key; form.reset() does not restore the input's disabled flag.
+  form.elements.apiKey.disabled = false;
+  form.elements.clearApiKey.checked = false;
+  el("configClearKeyField").classList.add("hidden");
+
   const title = el("configDialogTitle");
   if (mode === "edit" && cfg) title.replaceChildren("Edit config: ", nameWithTag(cfg));
   else title.textContent = "Add config";
@@ -121,11 +127,13 @@ function openConfigDialog(mode, cfg) {
     form.elements.streamTimeoutMs.value = cfg.stream_timeout_ms ? String(cfg.stream_timeout_ms) : "";
     form.elements.streamMaxBodyMb.value = cfg.stream_max_body_mb ? String(cfg.stream_max_body_mb) : "";
     form.elements.upstreamH2C.checked = Boolean(cfg.upstream_h2c);
+    form.elements.passThroughHeaders.checked = Boolean(cfg.pass_through_headers);
     setMethodValue(form.elements.method, form.elements.customMethod, cfg.method);
     form.elements.apiKey.value = "";
     form.elements.apiKey.placeholder = cfg.has_api_key
       ? "new upstream key (leave blank to keep current)"
       : "upstream key (optional)";
+    el("configClearKeyField").classList.toggle("hidden", !cfg.has_api_key);
     form.elements.headers.value = safePrettyJson(cfg.headers);
     form.elements.requestTemplate.value = safePrettyJson(cfg.request_template);
     form.elements.responseTemplate.value = safePrettyJson(cfg.response_template);
@@ -154,6 +162,14 @@ export function initConfigs() {
   el("configCreateBtn").onclick = () => openConfigDialog("create");
   el("configDialogCancel").onclick = () => closeDialog("configDialog");
 
+  // Checking "clear stored key" disables the replacement input so the two
+  // intents (rotate vs. clear) cannot be sent at the same time.
+  el("configForm").elements.clearApiKey.onchange = (event) => {
+    const input = el("configForm").elements.apiKey;
+    input.disabled = event.target.checked;
+    if (event.target.checked) input.value = "";
+  };
+
   el("configForm").onsubmit = async (event) => {
     event.preventDefault();
     const form = event.target;
@@ -179,6 +195,7 @@ export function initConfigs() {
       method: getMethodValue(form.elements.method, form.elements.customMethod) || "POST",
       route: form.elements.route.value,
       upstreamH2c: form.elements.upstreamH2C.checked,
+      passThroughHeaders: form.elements.passThroughHeaders.checked,
       enabled: form.elements.enabled.checked,
     };
     // /free tunnel limits: blank leaves the field out so the server applies its
@@ -192,7 +209,11 @@ export function initConfigs() {
     if (requestTemplate !== undefined) body.requestTemplate = requestTemplate;
     if (responseTemplate !== undefined) body.responseTemplate = responseTemplate;
     const newKey = form.elements.apiKey.value.trim();
-    if (newKey) body.apiKey = newKey; // only send when rotating
+    if (form.elements.clearApiKey.checked) {
+      body.apiKey = null; // explicit clear (server: set=true, value=nil)
+    } else if (newKey) {
+      body.apiKey = newKey; // only send when rotating
+    }
 
     try {
       if (mode === "edit") {

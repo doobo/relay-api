@@ -202,8 +202,8 @@ func TestForward(t *testing.T) {
 		}
 	})
 
-	t.Run("SSRF blocks private upstream", func(t *testing.T) {
-		t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "")
+	t.Run("SSRF blocks private upstream when disabled", func(t *testing.T) {
+		t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "0")
 		recorder := call(t, http.MethodPost, "/open/local", fullKey, `{}`, nil)
 		if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "blocked private/internal host") {
 			t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())

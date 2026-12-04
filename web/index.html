@@ -523,12 +523,17 @@
             <span>API key</span>
             <input name="apiKey" placeholder="upstream key (optional)" autocomplete="off">
           </label>
+          <label class="check-row hidden" id="configClearKeyField">
+            <input type="checkbox" name="clearApiKey"> clear stored key
+          </label>
           <label class="field">
             <span>Headers (JSON)</span>
             <input name="headers" placeholder='{"Authorization":"Bearer ..."}'>
           </label>
           <p class="hint">Header values support templates like <code>{{headers.x}}</code> and <code>{{query.q}}</code>.</p>
           <label class="check-row"><input type="checkbox" name="upstreamH2C"> upstream h2c</label>
+          <label class="check-row"><input type="checkbox" name="passThroughHeaders"> passthrough client headers (/free only)</label>
+          <p class="hint">Forwards the caller's Authorization, Cookie and other headers to the upstream. Off by default; ignored on <code>/open</code>.</p>
         </fieldset>
 
         <fieldset>

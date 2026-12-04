@@ -65,6 +65,7 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o relay-api .
 | `ADMIN_LOGIN_RATE_LIMIT` | `10` | 单 IP 每分钟允许的失败登录次数，超出后该 IP 被限流 |
 | `LOG_LEVEL` | `warn` | 日志级别：`debug` / `info` / `warn` / `error`。默认只输出警告和错误；设为 `info` 才输出启动信息和逐请求访问日志 |
 | `MAX_OPEN_FILES` | `65535` | 启动时把软 `RLIMIT_NOFILE` 提到该值（受硬上限约束；Linux/macOS 生效）。每条 `/free` 隧道占用 2 个 fd，默认软上限 1024 约 500 条隧道就会耗尽 |
+| `ALLOW_PRIVATE_UPSTREAMS` | `1` | 默认允许上游指向私网/内网地址（如 `127.0.0.1`、`192.168.x.x`、`10.x.x.x`）。设为 `0`/`false`/`no`/`off` 重新启用 SSRF 私网拦截 |
 | `REQUEST_SIZE_LIMIT_MB` | `10` | `/v1/*` 与 `/open/*` 的请求体大小上限（MB）；`/free/*` 不受此限制 |
 | `REQUEST_TIMEOUT_MS` | `120000` | 非流式聊天请求与 `/open/*` 转发的上游超时（毫秒） |
 | `STREAM_IDLE_TIMEOUT_MS` | `60000` | SSE 流无数据块的最长空闲时间（毫秒），超时主动断开 |
@@ -172,6 +173,10 @@ OpenAI 格式的客户端（OpenCode、绝大多数 agent）不会把 `reasoning
 | `/free/*` | 无（按配置内限额） | 公开的原始流式隧道，请求体直接透传 |
 | `/admin/auth/*` | 登录会话 | 登录、登出、当前用户、改密、重置、用户管理 |
 | `/admin/*` | 登录会话 / `ADMIN_TOKEN` | 统计、用量、日志、provider、模型、model-route、API Key、API 配置 |
+
+`/free` 默认会把客户端的 `Authorization`、`Cookie` 等头过滤掉，不会转发给上游。如果上游需要调用方自己的凭据，在该 API 配置里勾选 **passthrough client headers**：开启后 `/free` 透传客户端请求头（`Host`、`Content-Length`、`Connection`、`Accept-Encoding` 等由传输层管理的头除外）。该选项只对 `/free` 生效，`/open` 始终不透传，避免把网关自己的 API Key 泄漏给上游。
+
+`/free` 支持 HTTP/1.1 协议升级（WebSocket 等）：客户端带 `Connection: Upgrade` 和 `Upgrade` 时，网关会补回这两个头、强制用 HTTP/1.1 连接上游，并在收到 `101 Switching Protocols` 后把两个方向的原始字节对接起来（`Upgrade`/`Connection`/`Sec-WebSocket-Accept` 等握手头原样回传）。HTTP/2 客户端无法使用 `http.Hijacker`，会返回 `501 upgrade_unsupported`。
 
 ## 目录结构
 

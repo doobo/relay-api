@@ -28,14 +28,17 @@ var blockedHostnames = map[string]bool{
 	"metadata.google.internal": true,
 }
 
-// PrivateUpstreamsAllowed reports whether ALLOW_PRIVATE_UPSTREAMS relaxes the
-// SSRF checks. Accepts the usual truthy spellings, case-insensitively.
+// PrivateUpstreamsAllowed reports whether the SSRF private-host check is
+// relaxed. It is on by default (local/private upstreams such as Ollama or a
+// service on the same box just work); set ALLOW_PRIVATE_UPSTREAMS to
+// 0/false/no/off to re-enable the restriction. Truthy and unset values both
+// keep it enabled.
 func PrivateUpstreamsAllowed() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("ALLOW_PRIVATE_UPSTREAMS"))) {
-	case "1", "true", "yes", "on":
-		return true
-	default:
+	case "0", "false", "no", "off":
 		return false
+	default:
+		return true
 	}
 }
 
@@ -73,7 +76,16 @@ func ParseUpstreamURL(raw string) (*url.URL, error) {
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %s", raw)
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+	switch parsed.Scheme {
+	case "http", "https":
+	case "ws":
+		// A WebSocket config is reached with a normal HTTP/1.1 Upgrade request,
+		// so ws/wss are just http/https with the upgrade headers the tunnel
+		// adds. Normalising here keeps the cached upstream URL ready to fetch.
+		parsed.Scheme = "http"
+	case "wss":
+		parsed.Scheme = "https"
+	default:
 		return nil, fmt.Errorf("blocked URL scheme: %s", parsed.Scheme)
 	}
 	if parsed.Hostname() == "" {
@@ -89,8 +101,9 @@ func CheckUpstreamHost(parsed *url.URL) error {
 		return nil
 	}
 	return fmt.Errorf(
-		"blocked private/internal host: %s - set ALLOW_PRIVATE_UPSTREAMS=1 on the gateway "+
-			"(and restart it) to allow local/private upstreams such as Ollama or another service on the same box.",
+		"blocked private/internal host: %s - private upstreams are allowed by default; "+
+			"this gateway sets ALLOW_PRIVATE_UPSTREAMS=0, so remove it or set it to 1 "+
+			"to allow local/private upstreams such as Ollama or another service on the same box.",
 		host,
 	)
 }

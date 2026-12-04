@@ -568,3 +568,88 @@ func TestAdminAPIKeyStatsAndUsageFilter(t *testing.T) {
 func itoa(value int64) string {
 	return strconv.FormatInt(value, 10)
 }
+
+// TestAdminConfigPassThroughHeaders covers the create/update round-trip for the
+// opt-in /free header passthrough flag: JSON casing on the wire, the DTO field
+// name the UI reads, and the ability to switch it back off.
+func TestAdminConfigPassThroughHeaders(t *testing.T) {
+	harness := newAdminHarness(t)
+
+	recorder := harness.call(t, http.MethodPost, "/admin/api-configs",
+		`{"name":"clash","url":"https://example.com","route":"free","passThroughHeaders":true}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var created apiConfigDTO
+	decodeInto(t, recorder, &created)
+	if !created.PassThroughHeaders {
+		t.Fatalf("created pass_through_headers = false, want true")
+	}
+
+	recorder = harness.call(t, http.MethodPut, "/admin/api-configs/"+itoa(created.ID),
+		`{"passThroughHeaders":false}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("update status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var updated apiConfigDTO
+	decodeInto(t, recorder, &updated)
+	if updated.PassThroughHeaders {
+		t.Fatalf("updated pass_through_headers = true, want false")
+	}
+
+	stored, err := db.GetAPIConfig(created.ID)
+	if err != nil {
+		t.Fatalf("get config: %v", err)
+	}
+	if stored == nil || stored.PassThroughHeaders {
+		t.Fatalf("stored config = %+v, want pass_through_headers false", stored)
+	}
+}
+
+// TestAdminConfigClearAPIKey locks the contract the edit dialog relies on: an
+// explicit JSON null clears the stored upstream key, while omitting the field
+// keeps it (that is what "leave blank to keep current" sends).
+func TestAdminConfigClearAPIKey(t *testing.T) {
+	harness := newAdminHarness(t)
+
+	recorder := harness.call(t, http.MethodPost, "/admin/api-configs",
+		`{"name":"keyed","url":"https://example.com","apiKey":"upstream-secret"}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var created apiConfigDTO
+	decodeInto(t, recorder, &created)
+	if !created.HasAPIKey {
+		t.Fatal("created config has no api key")
+	}
+
+	// Omitting apiKey must keep the existing secret.
+	recorder = harness.call(t, http.MethodPut, "/admin/api-configs/"+itoa(created.ID), `{"name":"renamed"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("keep status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var kept apiConfigDTO
+	decodeInto(t, recorder, &kept)
+	if !kept.HasAPIKey {
+		t.Fatal("omitting apiKey cleared the stored key")
+	}
+
+	// Explicit null clears it.
+	recorder = harness.call(t, http.MethodPut, "/admin/api-configs/"+itoa(created.ID), `{"apiKey":null}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("clear status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var cleared apiConfigDTO
+	decodeInto(t, recorder, &cleared)
+	if cleared.HasAPIKey {
+		t.Fatal("apiKey:null did not clear the stored key")
+	}
+
+	stored, err := db.GetAPIConfig(created.ID)
+	if err != nil {
+		t.Fatalf("get config: %v", err)
+	}
+	if stored == nil || stored.APIKey != nil {
+		t.Fatalf("stored config = %+v, want nil api_key", stored)
+	}
+}

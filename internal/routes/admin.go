@@ -895,47 +895,49 @@ type configStatsDTO struct {
 }
 
 type apiConfigDTO struct {
-	ID               int64          `json:"id"`
-	Name             string         `json:"name"`
-	Description      *string        `json:"description"`
-	Method           string         `json:"method"`
-	URL              string         `json:"url"`
-	Headers          *string        `json:"headers"`
-	RequestTemplate  *string        `json:"request_template"`
-	ResponseTemplate *string        `json:"response_template"`
-	TimeoutMs        int            `json:"timeout_ms"`
-	StreamTimeoutMs  int            `json:"stream_timeout_ms"`
-	StreamMaxBodyMb  int            `json:"stream_max_body_mb"`
-	UpstreamH2C      bool           `json:"upstream_h2c"`
-	Route            string         `json:"route"`
-	Enabled          int            `json:"enabled"`
-	CreatedAt        int64          `json:"created_at"`
-	UpdatedAt        int64          `json:"updated_at"`
-	HasAPIKey        bool           `json:"has_api_key"`
-	APIKeyMasked     *string        `json:"api_key_masked"`
-	APIKeyError      bool           `json:"api_key_error,omitempty"`
-	Stats            configStatsDTO `json:"stats"`
+	ID                 int64          `json:"id"`
+	Name               string         `json:"name"`
+	Description        *string        `json:"description"`
+	Method             string         `json:"method"`
+	URL                string         `json:"url"`
+	Headers            *string        `json:"headers"`
+	RequestTemplate    *string        `json:"request_template"`
+	ResponseTemplate   *string        `json:"response_template"`
+	TimeoutMs          int            `json:"timeout_ms"`
+	StreamTimeoutMs    int            `json:"stream_timeout_ms"`
+	StreamMaxBodyMb    int            `json:"stream_max_body_mb"`
+	UpstreamH2C        bool           `json:"upstream_h2c"`
+	PassThroughHeaders bool           `json:"pass_through_headers"`
+	Route              string         `json:"route"`
+	Enabled            int            `json:"enabled"`
+	CreatedAt          int64          `json:"created_at"`
+	UpdatedAt          int64          `json:"updated_at"`
+	HasAPIKey          bool           `json:"has_api_key"`
+	APIKeyMasked       *string        `json:"api_key_masked"`
+	APIKeyError        bool           `json:"api_key_error,omitempty"`
+	Stats              configStatsDTO `json:"stats"`
 }
 
 func (h *AdminResources) configDTO(config db.APIConfigRow, stats configStatsDTO) apiConfigDTO {
 	dto := apiConfigDTO{
-		ID:               config.ID,
-		Name:             config.Name,
-		Description:      config.Description,
-		Method:           config.Method,
-		URL:              config.URL,
-		Headers:          config.Headers,
-		RequestTemplate:  config.RequestTemplate,
-		ResponseTemplate: config.ResponseTemplate,
-		TimeoutMs:        config.TimeoutMs,
-		StreamTimeoutMs:  config.StreamTimeoutMs,
-		StreamMaxBodyMb:  config.StreamMaxBodyMb,
-		UpstreamH2C:      config.UpstreamH2C,
-		Route:            config.Route,
-		Enabled:          boolInt(config.Enabled),
-		CreatedAt:        config.CreatedAt,
-		UpdatedAt:        config.UpdatedAt,
-		Stats:            stats,
+		ID:                 config.ID,
+		Name:               config.Name,
+		Description:        config.Description,
+		Method:             config.Method,
+		URL:                config.URL,
+		Headers:            config.Headers,
+		RequestTemplate:    config.RequestTemplate,
+		ResponseTemplate:   config.ResponseTemplate,
+		TimeoutMs:          config.TimeoutMs,
+		StreamTimeoutMs:    config.StreamTimeoutMs,
+		StreamMaxBodyMb:    config.StreamMaxBodyMb,
+		UpstreamH2C:        config.UpstreamH2C,
+		PassThroughHeaders: config.PassThroughHeaders,
+		Route:              config.Route,
+		Enabled:            boolInt(config.Enabled),
+		CreatedAt:          config.CreatedAt,
+		UpdatedAt:          config.UpdatedAt,
+		Stats:              stats,
 	}
 	if config.APIKey != nil && *config.APIKey != "" {
 		plaintext, err := h.secrets.Decrypt(*config.APIKey)
@@ -993,20 +995,21 @@ func (h *AdminResources) listAPIConfigs(w http.ResponseWriter) {
 
 func (h *AdminResources) createAPIConfig(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Name             string          `json:"name"`
-		Description      *string         `json:"description"`
-		Method           *string         `json:"method"`
-		URL              string          `json:"url"`
-		Headers          json.RawMessage `json:"headers"`
-		RequestTemplate  json.RawMessage `json:"requestTemplate"`
-		ResponseTemplate json.RawMessage `json:"responseTemplate"`
-		APIKey           *string         `json:"apiKey"`
-		TimeoutMs        *int            `json:"timeoutMs"`
-		StreamTimeoutMs  *int            `json:"streamTimeoutMs"`
-		StreamMaxBodyMb  *int            `json:"streamMaxBodyMb"`
-		UpstreamH2C      *bool           `json:"upstreamH2c"`
-		Route            *string         `json:"route"`
-		Enabled          *bool           `json:"enabled"`
+		Name               string          `json:"name"`
+		Description        *string         `json:"description"`
+		Method             *string         `json:"method"`
+		URL                string          `json:"url"`
+		Headers            json.RawMessage `json:"headers"`
+		RequestTemplate    json.RawMessage `json:"requestTemplate"`
+		ResponseTemplate   json.RawMessage `json:"responseTemplate"`
+		APIKey             *string         `json:"apiKey"`
+		TimeoutMs          *int            `json:"timeoutMs"`
+		StreamTimeoutMs    *int            `json:"streamTimeoutMs"`
+		StreamMaxBodyMb    *int            `json:"streamMaxBodyMb"`
+		UpstreamH2C        *bool           `json:"upstreamH2c"`
+		PassThroughHeaders *bool           `json:"passThroughHeaders"`
+		Route              *string         `json:"route"`
+		Enabled            *bool           `json:"enabled"`
 	}
 	if _, ok := decodeBody(w, r, &body); !ok {
 		return
@@ -1056,21 +1059,26 @@ func (h *AdminResources) createAPIConfig(w http.ResponseWriter, r *http.Request)
 	if body.UpstreamH2C != nil {
 		upstreamH2C = *body.UpstreamH2C
 	}
+	passThroughHeaders := false
+	if body.PassThroughHeaders != nil {
+		passThroughHeaders = *body.PassThroughHeaders
+	}
 	config, err := db.CreateAPIConfig(db.NewAPIConfig{
-		Name:             body.Name,
-		Description:      body.Description,
-		Method:           method,
-		URL:              body.URL,
-		Headers:          headers,
-		RequestTemplate:  rawColumn(body.RequestTemplate),
-		ResponseTemplate: rawColumn(body.ResponseTemplate),
-		APIKey:           encrypted,
-		TimeoutMs:        timeoutMs,
-		StreamTimeoutMs:  intOr(body.StreamTimeoutMs, db.DefaultStreamTimeoutMs),
-		StreamMaxBodyMb:  intOr(body.StreamMaxBodyMb, db.DefaultStreamMaxBodyMb),
-		UpstreamH2C:      upstreamH2C,
-		Route:            route,
-		Enabled:          enabled,
+		Name:               body.Name,
+		Description:        body.Description,
+		Method:             method,
+		URL:                body.URL,
+		Headers:            headers,
+		RequestTemplate:    rawColumn(body.RequestTemplate),
+		ResponseTemplate:   rawColumn(body.ResponseTemplate),
+		APIKey:             encrypted,
+		TimeoutMs:          timeoutMs,
+		StreamTimeoutMs:    intOr(body.StreamTimeoutMs, db.DefaultStreamTimeoutMs),
+		StreamMaxBodyMb:    intOr(body.StreamMaxBodyMb, db.DefaultStreamMaxBodyMb),
+		UpstreamH2C:        upstreamH2C,
+		PassThroughHeaders: passThroughHeaders,
+		Route:              route,
+		Enabled:            enabled,
 	})
 	if err != nil {
 		if isUniqueViolation(err) {
@@ -1121,19 +1129,20 @@ func (h *AdminResources) apiConfigByID(w http.ResponseWriter, r *http.Request) {
 
 func (h *AdminResources) updateAPIConfig(w http.ResponseWriter, r *http.Request, id int64) {
 	var body struct {
-		Name             *string         `json:"name"`
-		Description      *string         `json:"description"`
-		Method           *string         `json:"method"`
-		URL              *string         `json:"url"`
-		Headers          json.RawMessage `json:"headers"`
-		RequestTemplate  json.RawMessage `json:"requestTemplate"`
-		ResponseTemplate json.RawMessage `json:"responseTemplate"`
-		TimeoutMs        *int            `json:"timeoutMs"`
-		StreamTimeoutMs  *int            `json:"streamTimeoutMs"`
-		StreamMaxBodyMb  *int            `json:"streamMaxBodyMb"`
-		UpstreamH2C      *bool           `json:"upstreamH2c"`
-		Route            *string         `json:"route"`
-		Enabled          *bool           `json:"enabled"`
+		Name               *string         `json:"name"`
+		Description        *string         `json:"description"`
+		Method             *string         `json:"method"`
+		URL                *string         `json:"url"`
+		Headers            json.RawMessage `json:"headers"`
+		RequestTemplate    json.RawMessage `json:"requestTemplate"`
+		ResponseTemplate   json.RawMessage `json:"responseTemplate"`
+		TimeoutMs          *int            `json:"timeoutMs"`
+		StreamTimeoutMs    *int            `json:"streamTimeoutMs"`
+		StreamMaxBodyMb    *int            `json:"streamMaxBodyMb"`
+		UpstreamH2C        *bool           `json:"upstreamH2c"`
+		PassThroughHeaders *bool           `json:"passThroughHeaders"`
+		Route              *string         `json:"route"`
+		Enabled            *bool           `json:"enabled"`
 	}
 	fields, ok := decodeBody(w, r, &body)
 	if !ok {
@@ -1159,16 +1168,17 @@ func (h *AdminResources) updateAPIConfig(w http.ResponseWriter, r *http.Request,
 		method = &upper
 	}
 	patch := db.APIConfigPatch{
-		Name:            body.Name,
-		Description:     body.Description,
-		Method:          method,
-		URL:             body.URL,
-		TimeoutMs:       body.TimeoutMs,
-		StreamTimeoutMs: body.StreamTimeoutMs,
-		StreamMaxBodyMb: body.StreamMaxBodyMb,
-		UpstreamH2C:     body.UpstreamH2C,
-		Route:           body.Route,
-		Enabled:         body.Enabled,
+		Name:               body.Name,
+		Description:        body.Description,
+		Method:             method,
+		URL:                body.URL,
+		TimeoutMs:          body.TimeoutMs,
+		StreamTimeoutMs:    body.StreamTimeoutMs,
+		StreamMaxBodyMb:    body.StreamMaxBodyMb,
+		UpstreamH2C:        body.UpstreamH2C,
+		PassThroughHeaders: body.PassThroughHeaders,
+		Route:              body.Route,
+		Enabled:            body.Enabled,
 	}
 	if fieldPresent(fields, "headers") {
 		headers, ok := configJSONColumn(w, body.Headers, "headers")

@@ -81,7 +81,7 @@ func TestSecretBoxKeyIsStable(t *testing.T) {
 }
 
 func TestValidateUpstreamURL(t *testing.T) {
-	t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "")
+	t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "0")
 
 	if _, err := ValidateUpstreamURL("https://api.openai.com/v1"); err != nil {
 		t.Fatalf("public URL rejected: %v", err)
@@ -98,7 +98,13 @@ func TestValidateUpstreamURL(t *testing.T) {
 		}
 	}
 
-	// The opt-in flag relaxes the private-host check.
+	// Private upstreams are allowed by default (unset).
+	t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "")
+	if _, err := ValidateUpstreamURL("http://127.0.0.1:11434/v1"); err != nil {
+		t.Fatalf("private URL rejected by default: %v", err)
+	}
+
+	// An explicit truthy value keeps the default behaviour.
 	t.Setenv("ALLOW_PRIVATE_UPSTREAMS", "yes")
 	if _, err := ValidateUpstreamURL("http://127.0.0.1:11434/v1"); err != nil {
 		t.Fatalf("private URL rejected despite opt-in: %v", err)

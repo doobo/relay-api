@@ -1,9 +1,12 @@
 package routes
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -813,4 +816,183 @@ func TestTunnelCopyBufferStartsSmall(t *testing.T) {
 			t.Fatalf("read sizes = %v, want [%d %d ...]", src.reads, tunnelSmallBuffer, large)
 		}
 	})
+}
+
+// TestTunnelHeaderPassthrough locks the opt-in /free header passthrough: the
+// default filter strips Authorization/Cookie, while a config that enables
+// PassThroughHeaders forwards them unchanged. Either way the gateway still
+// replaces Accept-Encoding and X-Request-ID.
+func TestTunnelHeaderPassthrough(t *testing.T) {
+	harness := newTunnelHarness(t)
+
+	var (
+		mu   sync.Mutex
+		last http.Header
+	)
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		last = r.Header.Clone()
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer mock.Close()
+
+	mustConfig(t, db.NewAPIConfig{
+		Name: "filtered", Method: "NONE", URL: mock.URL,
+		StreamTimeoutMs: 15000, Route: "free", Enabled: true,
+	})
+	mustConfig(t, db.NewAPIConfig{
+		Name: "passthrough", Method: "NONE", URL: mock.URL,
+		PassThroughHeaders: true, StreamTimeoutMs: 15000, Route: "free", Enabled: true,
+	})
+
+	capture := func() http.Header {
+		mu.Lock()
+		defer mu.Unlock()
+		return last
+	}
+	call := func(t *testing.T, path string) {
+		t.Helper()
+		request := httptest.NewRequest(http.MethodGet, path, nil)
+		request.Header.Set("Authorization", "Bearer client-token")
+		request.Header.Set("Cookie", "session=abc")
+		request.Header.Set("X-Custom", "kept")
+		recorder := httptest.NewRecorder()
+		harness.handler.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+		}
+	}
+
+	t.Run("off by default strips credentials", func(t *testing.T) {
+		call(t, "/free/filtered")
+		seen := capture()
+		if got := seen.Get("Authorization"); got != "" {
+			t.Fatalf("authorization = %q, want stripped", got)
+		}
+		if got := seen.Get("Cookie"); got != "" {
+			t.Fatalf("cookie = %q, want stripped", got)
+		}
+		if got := seen.Get("X-Custom"); got != "kept" {
+			t.Fatalf("x-custom = %q, want kept", got)
+		}
+	})
+
+	t.Run("enabled forwards credentials", func(t *testing.T) {
+		call(t, "/free/passthrough")
+		seen := capture()
+		if got := seen.Get("Authorization"); got != "Bearer client-token" {
+			t.Fatalf("authorization = %q, want passthrough", got)
+		}
+		if got := seen.Get("Cookie"); got != "session=abc" {
+			t.Fatalf("cookie = %q, want passthrough", got)
+		}
+		if got := seen.Get("X-Custom"); got != "kept" {
+			t.Fatalf("x-custom = %q, want kept", got)
+		}
+		if got := seen.Get("Accept-Encoding"); got != "identity" {
+			t.Fatalf("accept-encoding = %q, want identity", got)
+		}
+		if got := seen.Get("X-Request-Id"); got == "" {
+			t.Fatal("missing gateway x-request-id")
+		}
+	})
+}
+
+// TestTunnelWebSocketUpgrade covers the HTTP/1.1 protocol switch: the client's
+// Upgrade/Connection headers reach the upstream, the 101 handshake is relayed
+// verbatim, and the post-handshake bytes flow in both directions.
+func TestTunnelWebSocketUpgrade(t *testing.T) {
+	harness := newTunnelHarness(t)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+			http.Error(w, "missing upgrade", http.StatusBadRequest)
+			return
+		}
+		hijacker, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijacker", http.StatusInternalServerError)
+			return
+		}
+		conn, bufrw, err := hijacker.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = bufrw.WriteString("HTTP/1.1 101 Switching Protocols\r\n" +
+			"Upgrade: websocket\r\nConnection: Upgrade\r\n" +
+			"Sec-WebSocket-Accept: test-accept\r\n\r\n")
+		_ = bufrw.Flush()
+		// Echo the upgraded byte stream so the test can prove both directions.
+		_, _ = io.Copy(conn, bufrw.Reader)
+	}))
+	defer upstream.Close()
+
+	mustConfig(t, db.NewAPIConfig{
+		Name: "ws", Method: "NONE", URL: upstream.URL,
+		StreamTimeoutMs: 15000, Route: "free", Enabled: true,
+	})
+
+	handlerDone := make(chan struct{})
+
+	gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer close(handlerDone)
+		harness.handler.ServeHTTP(w, r)
+	}))
+	defer gateway.Close()
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(gateway.URL, "http://"))
+	if err != nil {
+		t.Fatalf("dial gateway: %v", err)
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	_, _ = fmt.Fprintf(conn, "GET /free/ws HTTP/1.1\r\nHost: gateway\r\n"+
+		"Upgrade: websocket\r\nConnection: Upgrade\r\n"+
+		"Sec-WebSocket-Key: dGVzdA==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+
+	reader := bufio.NewReader(conn)
+	status, err := reader.ReadString('\n')
+	if err != nil {
+		t.Fatalf("read status: %v", err)
+	}
+	if !strings.Contains(status, "101") {
+		t.Fatalf("status line = %q, want 101", status)
+	}
+	var headers strings.Builder
+	for {
+		line, err := reader.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read handshake header: %v", err)
+		}
+		headers.WriteString(line)
+		if line == "\r\n" {
+			break
+		}
+	}
+	if !strings.Contains(strings.ToLower(headers.String()), "sec-websocket-accept: test-accept") {
+		t.Fatalf("handshake headers = %q", headers.String())
+	}
+
+	if _, err := conn.Write([]byte("ping")); err != nil {
+		t.Fatalf("write upgraded bytes: %v", err)
+	}
+	echo := make([]byte, 4)
+	if _, err := io.ReadFull(reader, echo); err != nil {
+		t.Fatalf("read echoed bytes: %v", err)
+	}
+	if string(echo) != "ping" {
+		t.Fatalf("echo = %q, want %q", echo, "ping")
+	}
+
+	// Wait for the gateway handler so its async usage write completes before the
+	// harness closes the database. The handler returns after serveUpgraded.
+	_ = conn.Close()
+	select {
+	case <-handlerDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("gateway handler did not finish after the client closed")
+	}
 }

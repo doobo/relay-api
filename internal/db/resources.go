@@ -663,23 +663,24 @@ const (
 
 // APIConfigRow is one non-AI forwarding config.
 type APIConfigRow struct {
-	ID               int64
-	Name             string
-	Description      *string
-	Method           string
-	URL              string
-	Headers          *string
-	RequestTemplate  *string
-	ResponseTemplate *string
-	APIKey           *string
-	TimeoutMs        int
-	StreamTimeoutMs  int
-	StreamMaxBodyMb  int
-	UpstreamH2C      bool
-	Route            string
-	Enabled          bool
-	CreatedAt        int64
-	UpdatedAt        int64
+	ID                 int64
+	Name               string
+	Description        *string
+	Method             string
+	URL                string
+	Headers            *string
+	RequestTemplate    *string
+	ResponseTemplate   *string
+	APIKey             *string
+	TimeoutMs          int
+	StreamTimeoutMs    int
+	StreamMaxBodyMb    int
+	UpstreamH2C        bool
+	PassThroughHeaders bool
+	Route              string
+	Enabled            bool
+	CreatedAt          int64
+	UpdatedAt          int64
 
 	// Compiled template forms, populated when the enabled-config cache loads.
 	// Nil means the raw field was absent/invalid (or this row came from a path
@@ -716,7 +717,7 @@ type APIConfigRow struct {
 }
 
 const apiConfigColumns = `id, name, description, method, url, headers, request_template, response_template,
-	api_key, timeout_ms, stream_timeout_ms, stream_max_body_mb, upstream_h2c, route, enabled, created_at, updated_at`
+	api_key, timeout_ms, stream_timeout_ms, stream_max_body_mb, upstream_h2c, pass_through_headers, route, enabled, created_at, updated_at`
 
 func scanAPIConfig(row interface{ Scan(...any) error }) (*APIConfigRow, error) {
 	var (
@@ -728,12 +729,13 @@ func scanAPIConfig(row interface{ Scan(...any) error }) (*APIConfigRow, error) {
 		apiKey      sql.NullString
 		route       sql.NullString
 		upstreamH2C int
+		passThrough int
 		enabled     int
 	)
 	if err := row.Scan(
 		&config.ID, &config.Name, &description, &config.Method, &config.URL, &headers, &requestTpl, &responseTpl,
-		&apiKey, &config.TimeoutMs, &config.StreamTimeoutMs, &config.StreamMaxBodyMb, &upstreamH2C, &route, &enabled,
-		&config.CreatedAt, &config.UpdatedAt,
+		&apiKey, &config.TimeoutMs, &config.StreamTimeoutMs, &config.StreamMaxBodyMb, &upstreamH2C, &passThrough,
+		&route, &enabled, &config.CreatedAt, &config.UpdatedAt,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -756,6 +758,7 @@ func scanAPIConfig(row interface{ Scan(...any) error }) (*APIConfigRow, error) {
 		config.APIKey = &apiKey.String
 	}
 	config.UpstreamH2C = upstreamH2C != 0
+	config.PassThroughHeaders = passThrough != 0
 	config.Route = route.String
 	if config.Route == "" {
 		config.Route = "open"
@@ -789,20 +792,21 @@ func GetAPIConfig(id int64) (*APIConfigRow, error) {
 
 // NewAPIConfig is the insert payload for a config.
 type NewAPIConfig struct {
-	Name             string
-	Description      *string
-	Method           string
-	URL              string
-	Headers          *string
-	RequestTemplate  *string
-	ResponseTemplate *string
-	APIKey           *string
-	TimeoutMs        int
-	StreamTimeoutMs  int
-	StreamMaxBodyMb  int
-	UpstreamH2C      bool
-	Route            string
-	Enabled          bool
+	Name               string
+	Description        *string
+	Method             string
+	URL                string
+	Headers            *string
+	RequestTemplate    *string
+	ResponseTemplate   *string
+	APIKey             *string
+	TimeoutMs          int
+	StreamTimeoutMs    int
+	StreamMaxBodyMb    int
+	UpstreamH2C        bool
+	PassThroughHeaders bool
+	Route              string
+	Enabled            bool
 }
 
 // CreateAPIConfig inserts a config.
@@ -810,12 +814,12 @@ func CreateAPIConfig(input NewAPIConfig) (*APIConfigRow, error) {
 	now := time.Now().UnixMilli()
 	result, err := Get().Exec(
 		`INSERT INTO api_configs (name, description, method, url, headers, request_template, response_template,
-			api_key, timeout_ms, stream_timeout_ms, stream_max_body_mb, upstream_h2c, route, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			api_key, timeout_ms, stream_timeout_ms, stream_max_body_mb, upstream_h2c, pass_through_headers, route, enabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		input.Name, nullString(input.Description), input.Method, input.URL, nullString(input.Headers),
 		nullString(input.RequestTemplate), nullString(input.ResponseTemplate), nullString(input.APIKey),
 		input.TimeoutMs, input.StreamTimeoutMs, input.StreamMaxBodyMb, boolToInt(input.UpstreamH2C),
-		input.Route, boolToInt(input.Enabled), now, now,
+		boolToInt(input.PassThroughHeaders), input.Route, boolToInt(input.Enabled), now, now,
 	)
 	if err != nil {
 		return nil, err
@@ -830,21 +834,22 @@ func CreateAPIConfig(input NewAPIConfig) (*APIConfigRow, error) {
 
 // APIConfigPatch carries optional config fields; nil keeps the current value.
 type APIConfigPatch struct {
-	Name             *string
-	Description      *string
-	Method           *string
-	URL              *string
-	Headers          *string
-	RequestTemplate  *string
-	ResponseTemplate *string
-	TimeoutMs        *int
-	StreamTimeoutMs  *int
-	StreamMaxBodyMb  *int
-	UpstreamH2C      *bool
-	Route            *string
-	Enabled          *bool
-	APIKeySet        bool
-	APIKey           *string
+	Name               *string
+	Description        *string
+	Method             *string
+	URL                *string
+	Headers            *string
+	RequestTemplate    *string
+	ResponseTemplate   *string
+	TimeoutMs          *int
+	StreamTimeoutMs    *int
+	StreamMaxBodyMb    *int
+	UpstreamH2C        *bool
+	PassThroughHeaders *bool
+	Route              *string
+	Enabled            *bool
+	APIKeySet          bool
+	APIKey             *string
 }
 
 // UpdateAPIConfig applies a patch and returns the updated row.
@@ -873,6 +878,10 @@ func UpdateAPIConfig(id int64, patch APIConfigPatch) (*APIConfigRow, error) {
 	if patch.UpstreamH2C != nil {
 		upstreamH2C = *patch.UpstreamH2C
 	}
+	passThroughHeaders := existing.PassThroughHeaders
+	if patch.PassThroughHeaders != nil {
+		passThroughHeaders = *patch.PassThroughHeaders
+	}
 	apiKey := existing.APIKey
 	if patch.APIKeySet {
 		apiKey = patch.APIKey
@@ -880,7 +889,7 @@ func UpdateAPIConfig(id int64, patch APIConfigPatch) (*APIConfigRow, error) {
 	_, err = Get().Exec(
 		`UPDATE api_configs SET name = ?, description = ?, method = ?, url = ?, headers = ?,
 			request_template = ?, response_template = ?, api_key = ?, timeout_ms = ?,
-			stream_timeout_ms = ?, stream_max_body_mb = ?, upstream_h2c = ?, route = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+			stream_timeout_ms = ?, stream_max_body_mb = ?, upstream_h2c = ?, pass_through_headers = ?, route = ?, enabled = ?, updated_at = ? WHERE id = ?`,
 		firstString(patch.Name, existing.Name),
 		nullString(setString(patch.Description, existing.Description)),
 		firstString(patch.Method, existing.Method),
@@ -893,6 +902,7 @@ func UpdateAPIConfig(id int64, patch APIConfigPatch) (*APIConfigRow, error) {
 		setInt(patch.StreamTimeoutMs, existing.StreamTimeoutMs),
 		setInt(patch.StreamMaxBodyMb, existing.StreamMaxBodyMb),
 		boolToInt(upstreamH2C),
+		boolToInt(passThroughHeaders),
 		firstString(patch.Route, existing.Route),
 		boolToInt(enabled),
 		time.Now().UnixMilli(),

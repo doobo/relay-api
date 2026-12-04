@@ -122,6 +122,35 @@ var h2cTransport = &http.Transport{
 // and streaming calls deliberately run without one.
 var httpClient = &http.Client{Transport: httpsTransport}
 
+// upgradeTransport serves protocol-upgrade requests (WebSocket). An upgrade
+// can only happen on HTTP/1.1 - HTTP/2 forbids 101 and has no place to tunnel
+// the post-upgrade bytes - so ALPN is pinned to http/1.1 even for https
+// upstreams that would otherwise negotiate h2. The pool is shared with the
+// general relay pool sizes; an upgraded connection leaves the pool for the
+// lifetime of the tunnel anyway.
+var upgradeTransport = &http.Transport{
+	Proxy:               http.ProxyFromEnvironment,
+	ForceAttemptHTTP2:   false,
+	MaxIdleConns:        maxIdleConns,
+	MaxIdleConnsPerHost: maxIdleConnsPerHost,
+	IdleConnTimeout:     idleConnTimeout,
+	TLSHandshakeTimeout: dialTimeout,
+	DialContext: (&net.Dialer{
+		Timeout:   dialTimeout,
+		KeepAlive: dialKeepAlive,
+	}).DialContext,
+	TLSClientConfig: &tls.Config{
+		ClientSessionCache: tls.NewLRUClientSessionCache(tlsSessionCacheSize),
+		NextProtos:         []string{"http/1.1"},
+	},
+	// A non-nil, empty TLSNextProto map disables the transport's automatic
+	// HTTP/2 setup; NextProtos above already prevents negotiating it.
+	TLSNextProto: map[string]func(string, *tls.Conn) http.RoundTripper{},
+}
+
+// upgradeClient sends upgrade requests over HTTP/1.1.
+var upgradeClient = &http.Client{Transport: upgradeTransport}
+
 // h2cClient sends cleartext HTTP/2 for http:// upstreams that opt in.
 var h2cClient = &http.Client{Transport: h2cTransport}
 
@@ -176,6 +205,12 @@ type FetchOptions struct {
 	// H2C sends an http:// upstream over cleartext HTTP/2 instead of HTTP/1.1.
 	// Only set it for upstreams known to speak h2c; https:// URLs ignore it.
 	H2C bool
+	// ForceHTTP1 pins the request to HTTP/1.1. Protocol upgrades (WebSocket)
+	// need it: RFC 7540 forbids 101 Switching Protocols, and the upgraded
+	// byte stream only exists on an HTTP/1.1 connection. It also makes the
+	// response.Body an io.ReadWriteCloser when the upstream switches
+	// protocols.
+	ForceHTTP1 bool
 }
 
 // FetchUpstream performs an upstream request. timeoutMs <= 0 disables the
@@ -306,6 +341,30 @@ func (b *idleTimeoutBody) Close() error {
 	return b.ReadCloser.Close()
 }
 
+// Write forwards to the upgraded connection when the wrapped body supports it.
+// net/http exposes an io.ReadWriteCloser for a 101 Switching Protocols
+// response, and a WebSocket proxy needs that write half; a normal response
+// body is read-only and reports io.ErrClosedPipe instead of panicking on a
+// mistaken type assertion. Writes count as activity, so an active upload keeps
+// the idle timer from reaping the tunnel.
+func (b *idleTimeoutBody) Write(p []byte) (int, error) {
+	writer, ok := b.ReadCloser.(io.Writer)
+	if !ok {
+		return 0, io.ErrClosedPipe
+	}
+	if b.fired.Load() {
+		return 0, fmt.Errorf("%w after %dms", ErrUpstreamTimeout, b.timeout.Milliseconds())
+	}
+	n, err := writer.Write(p)
+	if n > 0 {
+		b.timer.Reset(b.timeout)
+	}
+	if err != nil {
+		b.timer.Stop()
+	}
+	return n, err
+}
+
 // bodyIdleTimeoutReader cancels the request when the request body stops
 // producing bytes for the configured interval. A stalled upload would
 // otherwise block RoundTrip forever, holding the request goroutine, the
@@ -380,6 +439,16 @@ func (c *cancelOnClose) Close() error {
 	return err
 }
 
+// Write delegates to the upgraded connection when the wrapped body supports it
+// (the HTTP/1.1 101 case); otherwise the body is read-only.
+func (c *cancelOnClose) Write(p []byte) (int, error) {
+	writer, ok := c.ReadCloser.(io.Writer)
+	if !ok {
+		return 0, io.ErrClosedPipe
+	}
+	return writer.Write(p)
+}
+
 func do(ctx context.Context, rawURL string, opts FetchOptions) (*http.Response, error) {
 	var (
 		request *http.Request
@@ -407,6 +476,11 @@ func do(ctx context.Context, rawURL string, opts FetchOptions) (*http.Response, 
 	}
 	if opts.H2C && request.URL.Scheme == "http" {
 		return h2cClient.Do(request)
+	}
+	if opts.ForceHTTP1 {
+		// Protocol upgrades need HTTP/1.1 even when the URL is https and the
+		// upstream would otherwise pick h2 via ALPN.
+		return upgradeClient.Do(request)
 	}
 	return httpClient.Do(request)
 }
@@ -525,6 +599,44 @@ func ForwardedRequestHeader(headers http.Header) http.Header {
 		out[key] = values[:1]
 	}
 	return out
+}
+
+// PassthroughRequestHeader copies every client header, including the ones the
+// default filter removes (Authorization, Cookie, ...). It is the opt-in /free
+// behaviour for upstreams that authenticate with the caller's own credentials.
+//
+// It still drops headers net/http manages for this hop: forwarding Host would
+// route the upstream request to the gateway's name, Content-Length /
+// Transfer-Encoding / Connection describe the client connection, and
+// Accept-Encoding would negotiate a body compression the raw tunnel returns
+// without its Content-Encoding header.
+func PassthroughRequestHeader(headers http.Header) http.Header {
+	out := make(http.Header, len(headers))
+	for key, values := range headers {
+		if len(values) == 0 || transportManagedHeader[strings.ToLower(key)] {
+			continue
+		}
+		out[key] = values
+	}
+	return out
+}
+
+// transportManagedHeader lists headers that must be produced by net/http or
+// that describe one hop rather than the end-to-end request.
+var transportManagedHeader = map[string]bool{
+	"host":                true,
+	"content-length":      true,
+	"connection":          true,
+	"keep-alive":          true,
+	"transfer-encoding":   true,
+	"upgrade":             true,
+	"proxy-connection":    true,
+	"proxy-authenticate":  true,
+	"proxy-authorization": true,
+	"te":                  true,
+	"trailer":             true,
+	"expect":              true,
+	"accept-encoding":     true,
 }
 
 // FilterRequestHeaders drops blocked headers from a client header set.

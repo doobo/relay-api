@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
@@ -133,6 +134,11 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 	// up) could never both be served.
 	clientMethod := strings.ToUpper(r.Method)
 
+	// A protocol upgrade (WebSocket and anything else using 101) is tunnelled
+	// as raw bytes after the handshake. It needs the Connection/Upgrade headers
+	// and an HTTP/1.1 upstream hop; a normal request keeps the plain path.
+	upgradeRequest := isUpgradeRequest(r)
+
 	staticHeaders, dynamicTemplates := configHeaderPlan(apiConfig)
 
 	// Config headers still work, but only headers/query can be templated: a
@@ -158,8 +164,13 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 
 	// Build the upstream header set directly as an http.Header: the tunnel then
 	// skips the intermediate map[string]string that FetchOptions.Headers would
-	// copy into the request.
+	// copy into the request. A config can opt into forwarding the caller's own
+	// Authorization/Cookie/custom headers; otherwise the default filter keeps
+	// this gateway's auth space out of the upstream request.
 	upstreamHeaders := util.ForwardedRequestHeader(r.Header)
+	if apiConfig.PassThroughHeaders {
+		upstreamHeaders = util.PassthroughRequestHeader(r.Header)
+	}
 	for key, value := range staticHeaders {
 		upstreamHeaders.Set(key, value)
 	}
@@ -172,6 +183,15 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 	// verbatim.
 	upstreamHeaders.Set("accept-encoding", "identity")
 	upstreamHeaders.Set("x-request-id", requestID)
+
+	if upgradeRequest {
+		// Connection and Upgrade are hop-by-hop and dropped by both header
+		// filters, but a 101 handshake cannot happen without them. The client's
+		// requested protocol wins over any config header: replacing it would
+		// make the handshake invalid.
+		upstreamHeaders.Set("Connection", "Upgrade")
+		upstreamHeaders.Set("Upgrade", r.Header.Get("Upgrade"))
+	}
 
 	// Stored config keys are encrypted at rest; upstream needs plaintext. The
 	// cache decrypts them once when the config set loads (see configAPIKey).
@@ -253,7 +273,8 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 		BodyIdleTimeoutMs: apiConfig.StreamTimeoutMs,
 		IdleTimeoutMs:     apiConfig.StreamTimeoutMs,
 		URL:               parsedURL,
-		H2C:               apiConfig.UpstreamH2C,
+		H2C:               apiConfig.UpstreamH2C && !upgradeRequest,
+		ForceHTTP1:        upgradeRequest,
 	})
 	if err != nil {
 		if r.Context().Err() != nil {
@@ -279,6 +300,28 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		record(http.StatusBadGateway, &message)
 		httperr.Write(w, http.StatusBadGateway, message, "upstream_error", "upstream_error")
+		return
+	}
+
+	// A successful upgrade switches the connection to the new protocol: hand
+	// both sockets to the bidirectional copier and stop the normal response
+	// path, which would otherwise try to frame the raw bytes as an HTTP body.
+	if upgradeRequest && response.StatusCode == http.StatusSwitchingProtocols {
+		err := serveUpgraded(w, response, requestID)
+		if err == nil {
+			record(http.StatusSwitchingProtocols, nil)
+			return
+		}
+		message := err.Error()
+		if errors.Is(err, errUpgradeUnsupported) {
+			// Nothing was hijacked yet, so the client can still receive a
+			// proper error response.
+			record(http.StatusNotImplemented, &message)
+			httperr.Write(w, http.StatusNotImplemented, message, "invalid_request_error", "upgrade_unsupported")
+		} else {
+			record(http.StatusBadGateway, &message)
+		}
+		_ = response.Body.Close()
 		return
 	}
 	defer response.Body.Close()
@@ -601,4 +644,105 @@ func (w *tunnelWriteDeadlineWriter) Flush() {
 // this response's limit.
 func (w *tunnelWriteDeadlineWriter) clear() {
 	_ = w.controller.SetWriteDeadline(time.Time{})
+}
+
+// errUpgradeUnsupported marks a protocol upgrade the current connection cannot
+// carry. It is returned before the connection is hijacked, so the caller can
+// still write an HTTP error response.
+var errUpgradeUnsupported = errors.New("protocol upgrade requires an HTTP/1.1 connection")
+
+// isUpgradeRequest reports whether the client asked to switch protocols
+// (WebSocket and friends): the Connection header must contain the "upgrade"
+// token and Upgrade must name the new protocol.
+func isUpgradeRequest(r *http.Request) bool {
+	return headerHasToken(r.Header, "Connection", "upgrade") &&
+		strings.TrimSpace(r.Header.Get("Upgrade")) != ""
+}
+
+// headerHasToken reports whether a comma-separated header contains token,
+// compared case-insensitively (Connection: keep-alive, Upgrade).
+func headerHasToken(header http.Header, name, token string) bool {
+	for _, value := range header.Values(name) {
+		for _, part := range strings.Split(value, ",") {
+			if strings.EqualFold(strings.TrimSpace(part), token) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// serveUpgraded relays an HTTP/1.1 protocol switch. The client connection is
+// hijacked and the 101 response is written by hand (net/http's ResponseWriter
+// would frame the reply as a normal response), then bytes are copied in both
+// directions until either side closes. The upstream body of a 101 is an
+// io.ReadWriteCloser, which is the write half of the upgraded socket.
+func serveUpgraded(w http.ResponseWriter, response *http.Response, requestID string) error {
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		return errUpgradeUnsupported
+	}
+	upgraded, ok := response.Body.(io.ReadWriteCloser)
+	if !ok {
+		return errors.New("upstream did not return an upgraded connection")
+	}
+	clientConn, bufrw, err := hijacker.Hijack()
+	if err != nil {
+		return err
+	}
+	// From here the connection belongs to us; net/http will not write to it.
+	header := response.Header.Clone()
+	if header == nil {
+		header = make(http.Header)
+	}
+	header.Set("X-Request-ID", requestID)
+	if err := writeSwitchingProtocols(bufrw, header); err != nil {
+		_ = clientConn.Close()
+		_ = upgraded.Close()
+		return err
+	}
+
+	done := make(chan struct{}, 2)
+	go func() {
+		// The bufio.Reader may already hold bytes the client sent right after
+		// the handshake, so read through it rather than from the raw conn.
+		_, _ = io.Copy(upgraded, bufrw.Reader)
+		done <- struct{}{}
+	}()
+	go func() {
+		_, _ = io.Copy(clientConn, upgraded)
+		done <- struct{}{}
+	}()
+	<-done
+	// One direction ended (or failed). Closing both sides unblocks the other
+	// copy; wait for it so the handler does not return while it still runs.
+	_ = clientConn.Close()
+	_ = upgraded.Close()
+	<-done
+	return nil
+}
+
+// writeSwitchingProtocols writes the 101 status line and the upstream headers.
+// The upgraded connection has no message framing, so Content-Length,
+// Transfer-Encoding and Trailer are omitted; everything else (notably Upgrade,
+// Connection and Sec-WebSocket-Accept) has to reach the client verbatim.
+func writeSwitchingProtocols(bufrw *bufio.ReadWriter, header http.Header) error {
+	if _, err := bufrw.WriteString("HTTP/1.1 101 Switching Protocols\r\n"); err != nil {
+		return err
+	}
+	for key, values := range header {
+		switch strings.ToLower(key) {
+		case "content-length", "transfer-encoding", "trailer":
+			continue
+		}
+		for _, value := range values {
+			if _, err := bufrw.WriteString(key + ": " + value + "\r\n"); err != nil {
+				return err
+			}
+		}
+	}
+	if _, err := bufrw.WriteString("\r\n"); err != nil {
+		return err
+	}
+	return bufrw.Flush()
 }
