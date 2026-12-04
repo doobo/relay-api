@@ -63,3 +63,38 @@ func TestRequestLogSamplesSuccessButKeepsErrors(t *testing.T) {
 		t.Fatalf("request log lines = %d, want 5; output:\n%s", got, buf.String())
 	}
 }
+
+// TestRequestLogLevelByStatus locks the info/warn/error split: successful
+// requests stay at INFO, 4xx is a WARN and 5xx an ERROR, so the default warn
+// level shows failures without the per-request info flood.
+func TestRequestLogLevelByStatus(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	handler := RequestLog(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/bad":
+			w.WriteHeader(http.StatusNotFound)
+		case "/boom":
+			w.WriteHeader(http.StatusBadGateway)
+		default:
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+
+	for _, path := range []string{"/ok", "/bad", "/boom"} {
+		handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, path, nil))
+	}
+	output := buf.String()
+	for _, want := range []string{
+		"level=INFO msg=request",
+		"level=WARN msg=request",
+		"level=ERROR msg=request",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("missing %q in:\n%s", want, output)
+		}
+	}
+}

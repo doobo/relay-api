@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"relay-api/internal/logging"
 	"relay-api/internal/util"
 )
 
@@ -99,8 +100,10 @@ func RequestLogWithConfig(next http.Handler, cfg AccessLogConfig) http.Handler {
 		}
 
 		// LogAttrs avoids the []any allocation of the args form; the access log
-		// is the most frequent log site, so this matters under load.
-		slog.LogAttrs(ctx, slog.LevelInfo, "request",
+		// is the most frequent log site, so this matters under load. The level
+		// follows the status so failures stay visible at the default warn
+		// level while normal traffic stays at info.
+		slog.LogAttrs(ctx, logging.LevelForStatus(rec.status), "request",
 			slog.String("request_id", id),
 			slog.String("method", r.Method),
 			slog.String("path", r.URL.Path),

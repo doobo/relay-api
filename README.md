@@ -245,7 +245,7 @@ make clean-dist                       # 删除 dist/
 - `CGO_ENABLED=0` 静态编译（SQLite 驱动为纯 Go 的 `modernc.org/sqlite`）
 - 持久化 `DATABASE_PATH` 指向的目录，并同时保留 `SECRET_KEY_FILE`，二者需一起备份
 - 访问日志经有界队列（8192 条）批量异步写入 stdout：攒到 64 KiB 或 **100 行**（先到者）即刷一批，最多等 200 ms；请求线程只入队，stdout 被阻塞时不会拖慢网站或 `/v1`，队列满的日志会被丢弃并在下一次落盘时输出 `dropped=N` 统计；请确保日志消费者（docker logs、面板、重定向文件）正常读取
-- 默认 `LOG_LEVEL=warn`，逐请求访问日志不再输出；需要排查请求时设 `LOG_LEVEL=info`，高 QPS 再配合 `ACCESS_LOG_SAMPLE`（例如 `20`）对成功请求采样，4xx/5xx 始终保留；`/health` 与 `/free` 默认不写访问日志（可用 `ACCESS_LOG_SKIP_PREFIXES` 覆盖）。stdout 由部署环境负责轮转，容器建议限制 `json-file` 的 `max-size`/`max-file`，systemd 部署可交给日志驱动或 `logrotate`，否则无论应用侧怎么采样文件都会一直增长
+- 默认 `LOG_LEVEL=warn`，访问日志按状态码分级：`2xx/3xx` 为 `INFO`、`4xx` 为 `WARN`、`5xx` 为 `ERROR`，因此默认只看到 4xx/5xx，不会输出正常请求；需要完整访问日志时设 `LOG_LEVEL=info`，高 QPS 再配合 `ACCESS_LOG_SAMPLE`（例如 `20`）对成功请求采样，4xx/5xx 始终保留。`/health` 与 `/free` 默认不写访问日志（可用 `ACCESS_LOG_SKIP_PREFIXES` 覆盖）；其中 `/free` 的失败会以 `tunnel request failed` 按 WARN/ERROR 单独记录，成功隧道保持静默。stdout 由部署环境负责轮转，容器建议限制 `json-file` 的 `max-size`/`max-file`，systemd 部署可交给日志驱动或 `logrotate`，否则无论应用侧怎么采样文件都会一直增长
 - 仪表盘“今日”统计由内存计数器维护：启动时从 SQLite 预热一次，之后随用量写入实时递增，不会随着 `usage_logs` 变大而变慢；`/admin/stats` 默认不返回全量配置统计，脚本需要时加 `?full=1`。响应里的 `runtime` 字段暴露 `tunnel_active`、`copy_buffer_promotions`、`usage_dropped` 与 `http2_errors`，可直接判断隧道并发、拷贝块升级比例、用量队列丢弃和 HTTP/2 协议错误
 - 服务器层刻意不设置 `WriteTimeout`/`ReadTimeout`（二者都是总时长限制，长连接 SSE 与 `/free` 隧道需要），改用 `SERVER_IDLE_TIMEOUT_MS` 回收请求间的空闲连接、`SEND_TIMEOUT_MS` 处理写不动的客户端；处理器内再用 `STREAM_IDLE_TIMEOUT_MS` 控制上游空闲
 - 反向代理需允许长连接并关闭响应缓冲（Nginx 参考：`proxy_buffering off;`），否则流式响应会被缓冲

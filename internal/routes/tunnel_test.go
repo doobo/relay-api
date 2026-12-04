@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -994,5 +995,34 @@ func TestTunnelWebSocketUpgrade(t *testing.T) {
 	case <-handlerDone:
 	case <-time.After(2 * time.Second):
 		t.Fatal("gateway handler did not finish after the client closed")
+	}
+}
+
+// TestTunnelErrorsLogAtErrorLevel checks that /free failures are visible even
+// though the access log skips the tunnel: an upstream connection failure is
+// logged as a server error, while successful tunnels stay silent.
+func TestTunnelErrorsLogAtErrorLevel(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	harness := newTunnelHarness(t)
+	mustConfig(t, db.NewAPIConfig{
+		Name: "dead", Method: "GET", URL: "http://127.0.0.1:1",
+		StreamTimeoutMs: 2000, Route: "free", Enabled: true,
+	})
+
+	recorder := httptest.NewRecorder()
+	harness.handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/free/dead", nil))
+	if recorder.Code != http.StatusBadGateway {
+		t.Fatalf("status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	output := buf.String()
+	if !strings.Contains(output, "level=ERROR") || !strings.Contains(output, "tunnel request failed") {
+		t.Fatalf("missing tunnel error log:\n%s", output)
+	}
+	if !strings.Contains(output, "config=dead") {
+		t.Fatalf("error log has no config field:\n%s", output)
 	}
 }

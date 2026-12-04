@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 
 	"relay-api/internal/db"
 	"relay-api/internal/httperr"
+	"relay-api/internal/logging"
 	"relay-api/internal/metrics"
 	"relay-api/internal/middleware"
 	"relay-api/internal/util"
@@ -104,6 +106,24 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 	// pay for a ClientIP parse and a scheme://host/path concatenation.
 	var parsedURL *url.URL
 	record := func(status int, errMsg *string) {
+		// /free is skipped by the access log so packet-mode traffic stays
+		// quiet, but its failures still have to be visible: log them at the
+		// status-derived level and leave successful tunnels silent.
+		if errMsg != nil || status >= http.StatusBadRequest {
+			attrs := []slog.Attr{
+				slog.String("request_id", requestID),
+				slog.String("config", apiConfig.Name),
+				slog.String("method", r.Method),
+				slog.String("path", r.URL.Path),
+				slog.Int("status", status),
+				slog.Int64("latency_ms", time.Since(startedAt).Milliseconds()),
+				slog.String("client_ip", util.ClientIP(r)),
+			}
+			if errMsg != nil {
+				attrs = append(attrs, slog.String("error", *errMsg))
+			}
+			slog.LogAttrs(r.Context(), logging.LevelForStatus(status), "tunnel request failed", attrs...)
+		}
 		if !h.shouldRecord(status, errMsg) {
 			return
 		}
