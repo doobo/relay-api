@@ -736,7 +736,7 @@ func (h *AdminResources) createAPIKey(w http.ResponseWriter, r *http.Request) {
 	fullKey := "sk-" + util.NewAPISecret()
 	input := db.NewAPIKey{
 		Name:                body.Name,
-		Prefix:              fullKey[:8],
+		Prefix:              keyPrefix(fullKey),
 		KeyHash:             util.SHA256Hex(fullKey),
 		Scope:               scope,
 		AllowedModels:       jsonStringSlice(body.AllowedModels),
@@ -813,6 +813,8 @@ func (h *AdminResources) updateAPIKey(w http.ResponseWriter, r *http.Request, id
 		WeeklyTokenLimit    *int      `json:"weeklyTokenLimit"`
 		MonthlyRequestLimit *int      `json:"monthlyRequestLimit"`
 		MonthlyTokenLimit   *int      `json:"monthlyTokenLimit"`
+		Token               *string   `json:"token"`
+		ResetToken          *bool     `json:"resetToken"`
 	}
 	if _, ok := decodeBody(w, r, &body); !ok {
 		return
@@ -828,6 +830,32 @@ func (h *AdminResources) updateAPIKey(w http.ResponseWriter, r *http.Request, id
 	if body.RateLimit != nil && *body.RateLimit <= 0 {
 		invalidRequest(w, "rateLimit must be positive")
 		return
+	}
+	// The token can be rotated (random) or replaced with an explicit value,
+	// but not both in one request. A blank custom token means "keep current".
+	var rotated string
+	resetToken := body.ResetToken != nil && *body.ResetToken
+	customToken := ""
+	if body.Token != nil {
+		customToken = strings.TrimSpace(*body.Token)
+		// Accept a pasted "Bearer <token>" without storing the scheme.
+		if len(customToken) > len("bearer ") && strings.EqualFold(customToken[:len("bearer ")], "bearer ") {
+			customToken = strings.TrimSpace(customToken[len("bearer "):])
+		}
+		if strings.ContainsAny(customToken, " \t\r\n") {
+			invalidRequest(w, "token must not contain whitespace")
+			return
+		}
+	}
+	if resetToken && customToken != "" {
+		invalidRequest(w, "token and resetToken cannot be combined")
+		return
+	}
+	switch {
+	case resetToken:
+		rotated = "sk-" + util.NewAPISecret()
+	case customToken != "":
+		rotated = customToken
 	}
 	// nil keeps the current list; an empty slice clears it (all models allowed).
 	var allowedModels *string
@@ -850,8 +878,14 @@ func (h *AdminResources) updateAPIKey(w http.ResponseWriter, r *http.Request, id
 		WeeklyTokenLimit:    body.WeeklyTokenLimit,
 		MonthlyRequestLimit: body.MonthlyRequestLimit,
 		MonthlyTokenLimit:   body.MonthlyTokenLimit,
+		Prefix:              rotatedPrefix(rotated),
+		KeyHash:             rotatedHash(rotated),
 	})
 	if err != nil {
+		if isUniqueViolation(err) {
+			conflict(w, "This token is already used by another API key", "constraint_violation")
+			return
+		}
 		internalError(w, "update api key", err)
 		return
 	}
@@ -859,11 +893,42 @@ func (h *AdminResources) updateAPIKey(w http.ResponseWriter, r *http.Request, id
 		httperr.NotFound(w)
 		return
 	}
-	httperr.WriteJSON(w, http.StatusOK, toAPIKeyDTO(*key))
+	dto := toAPIKeyDTO(*key)
+	if rotated != "" {
+		// The new secret is shown exactly once, just like at creation.
+		dto.Key = rotated
+	}
+	httperr.WriteJSON(w, http.StatusOK, dto)
 }
 
 func validScope(scope string) bool {
 	return scope == "ai" || scope == "api" || scope == "both"
+}
+
+// keyPrefix is the display hint stored in api_keys.prefix (first 8 chars).
+func keyPrefix(token string) string {
+	if len(token) > 8 {
+		return token[:8]
+	}
+	return token
+}
+
+// rotatedPrefix/rotatedHash return nil when no token rotation was requested,
+// which keeps the stored secret unchanged.
+func rotatedPrefix(token string) *string {
+	if token == "" {
+		return nil
+	}
+	prefix := keyPrefix(token)
+	return &prefix
+}
+
+func rotatedHash(token string) *string {
+	if token == "" {
+		return nil
+	}
+	hash := util.SHA256Hex(token)
+	return &hash
 }
 
 // jsonStringSlice stores a []string as a JSON text column; nil for empty.

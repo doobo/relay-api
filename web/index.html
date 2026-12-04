@@ -598,6 +598,18 @@
           <input type="checkbox" name="enabled"> enabled
         </label>
 
+        <fieldset id="keyTokenField" class="hidden">
+          <legend>Token</legend>
+          <label class="field">
+            <span>Custom token</span>
+            <input name="customToken" placeholder="leave blank to keep the current token" autocomplete="off">
+          </label>
+          <label class="check-row">
+            <input type="checkbox" name="resetToken"> reset to a new random token
+          </label>
+          <p class="hint">Use one or the other. The new token is shown once after saving; the old token stops working immediately.</p>
+        </fieldset>
+
         <fieldset>
           <legend>Allowed models (none selected = all models)</legend>
           <label class="field">

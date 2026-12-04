@@ -210,9 +210,14 @@ function openKeyDialog(mode, key) {
   form.dataset.mode = mode;
   form.dataset.id = key ? String(key.id) : "";
   el("keyEnabledField").classList.toggle("hidden", mode !== "edit");
+  el("keyTokenField").classList.toggle("hidden", mode !== "edit");
+  // form.reset() does not restore a disabled input from the previous open.
+  form.elements.customToken.disabled = false;
+  form.elements.customToken.value = "";
+  form.elements.resetToken.checked = false;
   el("keyDialogTitle").textContent = mode === "edit" ? `Edit API key: ${key.name}` : "Add API key";
   el("keyDialogSubmit").textContent = mode === "edit" ? "Save" : "Create";
-  if (mode === "create") el("newKeyBanner").classList.add("hidden");
+  el("newKeyBanner").classList.add("hidden");
 
   if (key) {
     form.elements.name.value = key.name;
@@ -229,6 +234,13 @@ export function initKeys() {
   el("keyCreateBtn").onclick = () => openKeyDialog("create");
   el("keyDialogCancel").onclick = () => closeDialog("keyDialog");
   el("keyModelSearch").oninput = (event) => filterKeyModelList(event.target.value);
+  // Reset and custom-token are mutually exclusive on the wire; disable the
+  // custom input while a reset is selected.
+  el("keyForm").elements.resetToken.onchange = (event) => {
+    const input = el("keyForm").elements.customToken;
+    input.disabled = event.target.checked;
+    if (event.target.checked) input.value = "";
+  };
 
   el("keyForm").onsubmit = async (event) => {
     event.preventDefault();
@@ -242,7 +254,12 @@ export function initKeys() {
       rateLimit: Math.trunc(toNonNegative(data.get("rateLimit"))) || 60,
       ...limitsFromForm(form),
     };
-    if (mode === "edit") body.enabled = form.elements.enabled.checked;
+    if (mode === "edit") {
+      body.enabled = form.elements.enabled.checked;
+      const customToken = form.elements.customToken.value.trim();
+      if (form.elements.resetToken.checked) body.resetToken = true;
+      if (customToken) body.token = customToken;
+    }
     // Only send the list once it loaded; otherwise an unrelated edit would
     // silently clear an existing restriction or a load error would do so.
     if (el("keyModelList").dataset.ready === "true") {
@@ -262,11 +279,16 @@ export function initKeys() {
         banner.classList.remove("hidden");
         banner.textContent = `New key (copy now, shown once): ${created.key}`;
       } else {
-        await api(`/admin/api-keys/${form.dataset.id}`, {
+        const updated = await api(`/admin/api-keys/${form.dataset.id}`, {
           method: "PUT",
           body: JSON.stringify(body),
         });
         closeDialog("keyDialog");
+        if (updated.key) {
+          const banner = el("newKeyBanner");
+          banner.classList.remove("hidden");
+          banner.textContent = `New token (copy now, shown once): ${updated.key}`;
+        }
       }
       loadKeys();
     } catch (e) {

@@ -573,6 +573,9 @@ type APIKeyPatch struct {
 	WeeklyTokenLimit    *int
 	MonthlyRequestLimit *int
 	MonthlyTokenLimit   *int
+	// Prefix and KeyHash rotate the secret; both are always set together.
+	Prefix  *string
+	KeyHash *string
 }
 
 // UpdateAPIKey applies a patch and returns the updated row.
@@ -597,6 +600,14 @@ func UpdateAPIKey(id int64, patch APIKeyPatch) (*APIKeyRow, error) {
 	if patch.Enabled != nil {
 		enabled = *patch.Enabled
 	}
+	prefix := existing.Prefix
+	if patch.Prefix != nil {
+		prefix = *patch.Prefix
+	}
+	keyHash := existing.KeyHash
+	if patch.KeyHash != nil {
+		keyHash = *patch.KeyHash
+	}
 	// An empty string clears the restriction (NULL = every model allowed).
 	allowedModels := existing.AllowedModels
 	if patch.AllowedModels != nil {
@@ -607,10 +618,13 @@ func UpdateAPIKey(id int64, patch APIKeyPatch) (*APIKeyRow, error) {
 		}
 	}
 	_, err = Get().Exec(
-		`UPDATE api_keys SET name = ?, scope = ?, allowed_models = ?, rate_limit = ?, enabled = ?,
+		`UPDATE api_keys SET name = ?, prefix = ?, key_hash = ?, scope = ?, allowed_models = ?,
+			rate_limit = ?, enabled = ?,
 			daily_request_limit = ?, daily_token_limit = ?, weekly_request_limit = ?, weekly_token_limit = ?,
 			monthly_request_limit = ?, monthly_token_limit = ? WHERE id = ?`,
 		pickString(patch.Name, existing.Name),
+		prefix,
+		keyHash,
 		pickString(patch.Scope, existing.Scope),
 		nullString(allowedModels),
 		pickInt(patch.RateLimit, existing.RateLimit),

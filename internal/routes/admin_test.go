@@ -653,3 +653,93 @@ func TestAdminConfigClearAPIKey(t *testing.T) {
 		t.Fatalf("stored config = %+v, want nil api_key", stored)
 	}
 }
+
+// TestAdminUpdateAPIKeyToken covers the edit-dialog token controls: an explicit
+// token replaces the secret, resetToken generates a fresh random one, the two
+// cannot be combined, and a blank token keeps the current secret.
+func TestAdminUpdateAPIKeyToken(t *testing.T) {
+	harness := newAdminHarness(t)
+
+	recorder := harness.call(t, http.MethodPost, "/admin/api-keys",
+		`{"name":"rotating","scope":"both","rateLimit":60}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var created apiKeyDTO
+	decodeInto(t, recorder, &created)
+	if created.Key == "" {
+		t.Fatal("create returned no token")
+	}
+	path := "/admin/api-keys/" + itoa(created.ID)
+
+	custom := "my-custom-token"
+	recorder = harness.call(t, http.MethodPut, path, `{"token":"`+custom+`"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("custom status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var withCustom apiKeyDTO
+	decodeInto(t, recorder, &withCustom)
+	if withCustom.Key != custom {
+		t.Fatalf("custom token = %q, want %q", withCustom.Key, custom)
+	}
+	stored, err := db.GetAPIKey(created.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("get key: %v", err)
+	}
+	if stored.KeyHash != util.SHA256Hex(custom) || stored.Prefix != "my-custo" {
+		t.Fatalf("stored hash/prefix = %q/%q", stored.KeyHash, stored.Prefix)
+	}
+
+	recorder = harness.call(t, http.MethodPut, path, `{"resetToken":true}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("reset status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var rotated apiKeyDTO
+	decodeInto(t, recorder, &rotated)
+	if !strings.HasPrefix(rotated.Key, "sk-") || rotated.Key == custom {
+		t.Fatalf("rotated token = %q", rotated.Key)
+	}
+	stored, err = db.GetAPIKey(created.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("get rotated key: %v", err)
+	}
+	if stored.KeyHash != util.SHA256Hex(rotated.Key) {
+		t.Fatalf("stored hash does not match the returned rotated token")
+	}
+
+	recorder = harness.call(t, http.MethodPut, path, `{"token":"x","resetToken":true}`)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("combined status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+
+	recorder = harness.call(t, http.MethodPut, path, `{"token":""}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("blank status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var unchanged apiKeyDTO
+	decodeInto(t, recorder, &unchanged)
+	if unchanged.Key != "" {
+		t.Fatalf("blank token returned a secret: %q", unchanged.Key)
+	}
+	stored, err = db.GetAPIKey(created.ID)
+	if err != nil || stored == nil {
+		t.Fatalf("get final key: %v", err)
+	}
+	if stored.KeyHash != util.SHA256Hex(rotated.Key) {
+		t.Fatal("blank token changed the stored secret")
+	}
+
+	// A custom token that collides with another key is a client error, not a 500.
+	recorder = harness.call(t, http.MethodPost, "/admin/api-keys",
+		`{"name":"colliding","scope":"both","rateLimit":60}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("second create status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var second apiKeyDTO
+	decodeInto(t, recorder, &second)
+	recorder = harness.call(t, http.MethodPut, "/admin/api-keys/"+itoa(second.ID),
+		`{"token":"`+rotated.Key+`"}`)
+	if recorder.Code != http.StatusBadRequest || !strings.Contains(recorder.Body.String(), "constraint_violation") {
+		t.Fatalf("duplicate token status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+}
