@@ -231,7 +231,7 @@ func TestAITaskAICannotReopenAndAuthRequired(t *testing.T) {
 	}
 }
 
-func TestAITaskPromptValidationAndProjectDeleteGuard(t *testing.T) {
+func TestAITaskPromptValidationAndProjectDeleteCascade(t *testing.T) {
 	harness := newAITaskHarness(t)
 	recorder := harness.call(t, http.MethodPost, "/admin/ai-projects", "test-admin",
 		`{"code":"P","name":"P","workdir":"/tmp/p","promptTemplate":"{{.NoSuchField}}"}`)
@@ -247,9 +247,19 @@ func TestAITaskPromptValidationAndProjectDeleteGuard(t *testing.T) {
 	if recorder.Code != http.StatusCreated {
 		t.Fatalf("create task status = %d: %s", recorder.Code, recorder.Body.String())
 	}
+	var created struct {
+		Task aiTaskDTO `json:"task"`
+	}
+	decodeInto(t, recorder, &created)
 	recorder = harness.call(t, http.MethodDelete, "/admin/ai-projects/"+strconv.FormatInt(project.ID, 10), "test-admin", "")
-	if recorder.Code != http.StatusConflict {
-		t.Fatalf("delete project with tasks status = %d, want 409: %s", recorder.Code, recorder.Body.String())
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("delete project with tasks status = %d, want 200: %s", recorder.Code, recorder.Body.String())
+	}
+	if recorder := harness.call(t, http.MethodGet, "/admin/ai-projects/"+strconv.FormatInt(project.ID, 10), "test-admin", ""); recorder.Code != http.StatusNotFound {
+		t.Fatalf("deleted project GET status = %d, want 404: %s", recorder.Code, recorder.Body.String())
+	}
+	if recorder := harness.call(t, http.MethodGet, "/admin/ai-tasks/"+strconv.FormatInt(created.Task.ID, 10), "test-admin", ""); recorder.Code != http.StatusNotFound {
+		t.Fatalf("cascaded task GET status = %d, want 404: %s", recorder.Code, recorder.Body.String())
 	}
 }
 

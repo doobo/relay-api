@@ -125,20 +125,44 @@ func TestAITaskLifecycle(t *testing.T) {
 	}
 }
 
-func TestAIProjectDeleteGuard(t *testing.T) {
+func TestAIProjectDeleteCascade(t *testing.T) {
 	openAITaskTestDB(t)
 	project, err := CreateAIProject(NewAIProject{Code: "P", Name: "P", Workdir: "/tmp/p", Enabled: true})
 	if err != nil {
 		t.Fatalf("create project: %v", err)
 	}
-	if _, err := CreateAITask(NewAITask{
+	task, err := CreateAITask(NewAITask{
 		ProjectID: project.ID, Title: "t", Content: "c", Priority: 100,
 		TokenHash: "h", TokenEnc: "e", TokenPrefix: "att_x", TokenRotated: 1,
-	}); err != nil {
+	})
+	if err != nil {
 		t.Fatalf("create task: %v", err)
 	}
-	if _, err := DeleteAIProject(project.ID); !errors.Is(err, ErrAIProjectHasTasks) {
-		t.Fatalf("delete with tasks = %v, want ErrAIProjectHasTasks", err)
+	comment := "record"
+	if _, _, err := AppendAITaskRun(AITaskRunInput{
+		TaskID: task.ID, Kind: "comment", Comment: &comment, Source: "admin",
+	}); err != nil {
+		t.Fatalf("append run: %v", err)
+	}
+
+	removed, err := DeleteAIProject(project.ID)
+	if err != nil {
+		t.Fatalf("delete project: %v", err)
+	}
+	if !removed {
+		t.Fatal("project was not removed")
+	}
+	if project, err := GetAIProject(project.ID); err != nil || project != nil {
+		t.Fatalf("project after delete = %+v, %v", project, err)
+	}
+	if task, err := GetAITask(task.ID); err != nil || task != nil {
+		t.Fatalf("task after delete = %+v, %v", task, err)
+	}
+	if runs, err := ListAITaskRuns(task.ID, 10, 0); err != nil || len(runs) != 0 {
+		t.Fatalf("runs after delete = %+v, %v", runs, err)
+	}
+	if removed, err := DeleteAIProject(project.ID); err != nil || removed {
+		t.Fatalf("delete missing project = %v, %v", removed, err)
 	}
 }
 

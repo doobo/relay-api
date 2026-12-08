@@ -245,10 +245,6 @@ func (h *AITaskAdmin) projectByID(w http.ResponseWriter, r *http.Request) {
 		h.updateProject(w, r, id)
 	case http.MethodDelete:
 		removed, err := db.DeleteAIProject(id)
-		if errors.Is(err, db.ErrAIProjectHasTasks) {
-			httperr.Write(w, http.StatusConflict, "Project still has tasks; disable it instead", "invalid_request_error", "project_has_tasks")
-			return
-		}
 		if err != nil {
 			internalError(w, "delete ai project", err)
 			return

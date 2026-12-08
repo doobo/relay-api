@@ -18,8 +18,6 @@ const (
 )
 
 var (
-	// ErrAIProjectHasTasks blocks deleting a project that still owns tasks.
-	ErrAIProjectHasTasks = errors.New("ai project has tasks")
 	// ErrInvalidAITaskStatus is returned for a status outside 0..3.
 	ErrInvalidAITaskStatus = errors.New("invalid ai task status")
 	// ErrInvalidAITaskTransition is returned when the actor may not make the
@@ -191,22 +189,43 @@ func UpdateAIProject(id int64, patch AIProjectPatch) (*AIProjectRow, error) {
 	return GetAIProject(id)
 }
 
-// DeleteAIProject removes a project only when it has no tasks. Callers should
-// offer disabling the project instead when tasks exist.
+// DeleteAIProject removes a project together with its tasks and execution
+// records. The cascade is explicit because the AI task tables predate a
+// foreign-key ON DELETE policy and keep their history in a child table.
 func DeleteAIProject(id int64) (bool, error) {
-	var count int
-	if err := Read().QueryRow(`SELECT COUNT(*) FROM ai_tasks WHERE project_id = ?`, id).Scan(&count); err != nil {
-		return false, err
-	}
-	if count > 0 {
-		return false, ErrAIProjectHasTasks
-	}
-	result, err := Get().Exec(`DELETE FROM ai_projects WHERE id = ?`, id)
+	removed := false
+	err := Transaction(func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM ai_projects WHERE id = ?`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return nil
+		}
+		if _, err := tx.Exec(
+			`DELETE FROM ai_task_runs WHERE task_id IN (SELECT id FROM ai_tasks WHERE project_id = ?)`,
+			id,
+		); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM ai_tasks WHERE project_id = ?`, id); err != nil {
+			return err
+		}
+		result, err := tx.Exec(`DELETE FROM ai_projects WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		removed = affected > 0
+		return nil
+	})
 	if err != nil {
 		return false, err
 	}
-	affected, err := result.RowsAffected()
-	return affected > 0, err
+	return removed, nil
 }
 
 // AITaskRow is one task dispatched to an AI.

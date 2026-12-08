@@ -101,7 +101,7 @@ export async function loadTasks() {
           smallButton("Delete", () =>
             askConfirm({
               title: `Delete project '${project.code}'?`,
-              message: "A project with tasks cannot be deleted; disable it instead.",
+              message: "This permanently deletes the project, all of its tasks, and their execution records. This cannot be undone.",
               action: async () => {
                 await api(`/admin/ai-projects/${project.id}`, { method: "DELETE" });
                 if (state.currentProject?.id === project.id) {
