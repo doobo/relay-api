@@ -16,6 +16,7 @@ import { loadLogs } from "./tabs/logs.js";
 import { initModels, loadModels } from "./tabs/models.js";
 import { initProviders, loadProviders } from "./tabs/providers.js";
 import { initSettings, loadSettings } from "./tabs/settings.js";
+import { initTasks, loadTasks } from "./tabs/tasks.js";
 import { initUsage, loadUsage } from "./tabs/usage.js";
 
 /** Per-tab loaders. Switching tabs only fetches that tab's data. */
@@ -25,6 +26,7 @@ const tabs = {
   models: loadModels,
   keys: loadKeys,
   configs: loadConfigs,
+  tasks: loadTasks,
   usage: loadUsage,
   logs: loadLogs,
   settings: loadSettings,
@@ -43,6 +45,7 @@ function init() {
   initModels();
   initKeys();
   initConfigs();
+  initTasks();
   initUsage();
   initSettings();
 

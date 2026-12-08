@@ -108,6 +108,7 @@ func main() {
 	// admin-only via RequireAdminRole.
 	resourcesMux := http.NewServeMux()
 	routes.NewAdminResources(secrets, cfg.LogRetentionDays).Register(resourcesMux)
+	routes.NewAITaskAdmin(secrets, cfg).Register(resourcesMux)
 	routes.NewSettingsRoutes(ipAccess).Register(resourcesMux)
 	resourcesMux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { httperr.NotFound(w) })
 
@@ -144,11 +145,19 @@ func main() {
 	tunnelRoutes.Register(freeMux, "/free")
 	freeMux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { httperr.NotFound(w) })
 
+	// AI task callbacks: a separate mux because these requests authenticate
+	// with a per-task token rather than an API key or the admin session.
+	aiTaskMux := http.NewServeMux()
+	routes.NewAITaskAPI(cfg).Register(aiTaskMux)
+	aiTaskMux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { httperr.NotFound(w) })
+	aiTaskHandler := middleware.AITaskTokenAuth(limiter, cfg.AITaskTokenRateLimit)(aiTaskMux)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", handleHealth)
 	mux.Handle("/v1/", v1Handler)
 	mux.Handle("/open/", openHandler)
 	mux.Handle("/free/", freeMux)
+	mux.Handle("/api/ai/", aiTaskHandler)
 	// The admin subtree authenticates every path except login/challenge.
 	mux.Handle("/admin/", authMiddleware.Handler(adminMux))
 	// "/" is the lowest-priority pattern, so it only catches paths no other

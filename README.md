@@ -16,6 +16,7 @@ OpenAI 兼容的 API 中转网关，后端使用 Go 实现，前端管理界面�
 - 内嵌管理后台：用户、模型、密钥、配置、用量统计、审计日志、登录限流
 - 全局 IP 黑白名单：支持 IPv4/IPv6 单地址与 CIDR 网段，设置页保存后立即生效，回环地址始终放行
 - 审计与用量落库，按 `LOG_RETENTION_DAYS` 每日定时清理；用量日志记录调用方 IP（兼容 `CF-Connecting-IP`），可点开详情查看客户端与上游请求头（敏感头打码）
+- AI 任务平台：按项目下发任务、生成执行提示语、任务 token 回传执行结果/评论/分数，并支持其它 AI 用同一任务 token 验证结果
 - 单端口 HTTP/1.1 + h2c，`SIGINT`/`SIGTERM` 优雅退出
 
 ### Provider 类型
@@ -90,6 +91,9 @@ CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o relay-api .
 | `USAGE_HEADER_SNAPSHOTS` | `true` | 是否在用量日志中保存请求/上游 header 快照；设为 `false` 可减少 CPU 开销与数据库体积 |
 | `LOG_RETENTION_DAYS` | `7` | 用量/审计日志保留天数；`0` 表示永久保留。周/月配额不依赖日志（见“配额与日志保留”），可以放心设短 |
 | `LOG_CLEANUP_TIME` | `03:00` | 每日自动清理的本地时间（`HH:MM`）；进程启动时也会补跑一次，避免频繁重启错过清理 |
+| `PUBLIC_BASE_URL` | 空 | AI 任务提示语里的回传/查询地址前缀，例如 `https://relay.example.com`；为空时按请求 `Host` 与 `X-Forwarded-Proto` 推导 |
+| `AI_TASK_TOKEN_RATE_LIMIT` | `120` | 单个 AI 任务 token 每分钟允许的请求数；`0` 表示不限 |
+| `AI_TASK_BODY_LIMIT_KB` | `2048` | AI 任务回传/评论接口的请求体上限（KB） |
 | `SECRET_ENCRYPTION_KEY` | 空 | 32 字节 base64 密钥，优先级高于密钥文件；`openssl rand -base64 32` 可生成 |
 | `SECRET_KEY_FILE` | `data/.secret-key` | 密钥文件路径；文件不存在时自动生成（权限 `0600`） |
 
@@ -117,6 +121,47 @@ SECRET_KEY_FILE=/var/lib/relay-api/.secret-key ./relay-api
 - 汇总表保留 400 天（远大于 31 天的月窗口），首次升级会从最近 40 天的 `usage_logs` 自动回填一次（受当时的日志保留期限制）。
 - `LOG_RETENTION_DAYS=0` 表示永久保留日志；手动清理接口也不会再把它当成“全部删除”。
 - 日志按每批 1 万行分批删除，首次清理大表时不会长时间占住 SQLite 写连接。
+
+## AI 任务平台
+
+后台的 **AI Tasks** 页签先显示 AI 项目列表；点击项目的 **Details** 后从右侧抽屉查看该项目的任务列表，再打开任务详情、复制提示语或处理执行记录。抽屉和任务详情使用 Feather Icons 的 maximize/minimize 图标切换全屏/退出全屏，右上角提供关闭图标。任务状态：`0` 初始化、`1` 执行中、`2` 执行完成、`3` 已废弃。
+
+每个项目维护 `code`（例如 `AI-DEV`）、名称、项目目录和可选提示语模板。创建任务时自动生成：
+
+- 任务前缀：`[AI-DEV#42]`
+- 回传地址：`POST <PUBLIC_BASE_URL>/api/ai/tasks/42/results`
+- 任务 token：`att_...`，放在 `Authorization: Bearer <token>` 中
+- 完整的执行提示语（可在任务详情里预览/复制）
+
+提示语模板占位符：`{{.ProjectCode}}`、`{{.ProjectName}}`、`{{.Workdir}}`、`{{.TaskID}}`、`{{.TaskPrefix}}`、`{{.TaskTitle}}`、`{{.TaskContent}}`、`{{.TaskStatus}}`、`{{.CallbackURL}}`、`{{.TaskURL}}`、`{{.CommentURL}}`、`{{.Token}}`、`{{.LastResult}}`、`{{.LastComment}}`。
+
+### 回传接口
+
+```bash
+curl -X POST https://relay.example.com/api/ai/tasks/42/results \
+  -H 'Authorization: Bearer att_...' \
+  -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: optional-unique-key' \
+  -d '{"result":"改动摘要/测试结论","comment":"补充说明","score":95,"status":2}'
+```
+
+每次成功回传都会追加一条执行记录，可同时更新评论、分数和状态。`status` 只允许 AI 传 `1` 或 `2`；任务废弃由管理员操作。任务完成后如需继续，管理员可在详情里把状态改回 `1`，并复制带 `[PROJECT#ID]` 前缀的评论。
+
+### 验证接口
+
+验证 AI 复用同一个任务 token，通过 `/comments` 提交评论；该 token 仍只对绑定的任务有效。注意任务 token 本身同时具备回传能力，验证流程通过接口约定（`/comments` 只写评论并标记 `source=verifier`）实现，而不是单独的只读凭证。
+
+```bash
+curl https://relay.example.com/api/ai/tasks/42 \
+  -H 'Authorization: Bearer att_...'
+
+curl -X POST https://relay.example.com/api/ai/tasks/42/comments \
+  -H 'Authorization: Bearer att_...' \
+  -H 'Content-Type: application/json' \
+  -d '{"comment":"验证通过","score":90}'
+```
+
+任务 token 只在任务范围内有效，不能跨任务查询；重置 token 后旧 token 立即失效。token 使用 `SecretBox` 加密存储，管理页可通过「Copy prompt」按需解密显示。
 
 ## Provider 自定义 Header 与会话标识
 
@@ -172,7 +217,8 @@ OpenAI 格式的客户端（OpenCode、绝大多数 agent）不会把 `reasoning
 | `/open/*` | API Key | 非 AI 配置的 JSON 转发，按配置的 mount 挂载 |
 | `/free/*` | 无（按配置内限额） | 公开的原始流式隧道，请求体直接透传 |
 | `/admin/auth/*` | 登录会话 | 登录、登出、当前用户、改密、重置、用户管理 |
-| `/admin/*` | 登录会话 / `ADMIN_TOKEN` | 统计、用量、日志、provider、模型、model-route、API Key、API 配置 |
+| `/admin/*` | 登录会话 / `ADMIN_TOKEN` | 统计、用量、日志、provider、模型、model-route、API Key、API 配置、AI 项目与任务 |
+| `/api/ai/tasks/{id}/...` | 任务 token | AI 任务查询、结果回传、状态更新、验证评论 |
 
 `/free` 默认会把客户端的 `Authorization`、`Cookie` 等头过滤掉，不会转发给上游。如果上游需要调用方自己的凭据，在该 API 配置里勾选 **passthrough client headers**：开启后 `/free` 透传客户端请求头（`Host`、`Content-Length`、`Connection`、`Accept-Encoding` 等由传输层管理的头除外）。该选项只对 `/free` 生效，`/open` 始终不透传，避免把网关自己的 API Key 泄漏给上游。
 
@@ -186,21 +232,23 @@ OpenAI 格式的客户端（OpenCode、绝大多数 agent）不会把 `reasoning
 ├── go.mod / go.sum
 ├── deploy/relay-api.service # systemd 示例（LimitNOFILE / GOMEMLIMIT）
 ├── task.md                  # 原始任务说明
-├── 实现方案.md               # 详细实现方案与验收清单
+├── docs/ai-task-platform-plan.md # AI 任务平台详细方案与验收清单
 ├── internal/
 │   ├── config/              # 环境变量解析、默认值与前向路由常量
 │   ├── db/                  # SQLite 打开、迁移、建表与全部数据访问
 │   │   ├── migrate.go       #   基线 schema（与参考实现保持一致，可复用旧库）
 │   │   ├── resources.go     #   provider / model / api_key / api_config 读写
+│   │   ├── ai_tasks.go      #   AI 项目 / 任务 / 执行记录
 │   │   ├── routing.go       #   model-route 解析与优先级选择
 │   │   ├── forward.go       #   前向配置与挂载查询
 │   │   ├── usages.go        #   用量记录
 │   │   └── stats.go         #   统计聚合与日志清理
 │   ├── httperr/             # 统一 JSON 错误响应
-│   ├── middleware/          # 管理员鉴权、API Key 鉴权、请求体限制、限流、请求日志
+│   ├── middleware/          # 管理员鉴权、API Key / 任务 token 鉴权、请求体限制、限流、请求日志
 │   ├── providers/           # 上游 provider 适配（Chat Completions / Anthropic / Responses）
 │   ├── router/              # 按模型名 + 优先级 + 故障转移选择上游
-│   ├── routes/              # HTTP 处理函数：网关、聊天、转发、隧道、后台资源、登录
+│   ├── routes/              # HTTP 处理函数：网关、聊天、转发、隧道、后台资源、登录、AI 任务
+│   ├── taskprompt/          # AI 任务提示语模板与渲染
 │   └── util/                # 密钥加密、登录挑战、SSE、SSRF 防护、路径模板、密码哈希等
 ├── web/                     # 内嵌前端（go:embed）
 │   ├── embed.go

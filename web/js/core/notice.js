@@ -47,7 +47,10 @@ export function notifyInfo(message) {
 }
 
 function showToast(message, kind) {
-  const host = document.querySelector("dialog[open]") ?? document.body;
+  // Nested dialogs are allowed (task drawer + task detail + confirm), and the
+  // last open dialog is the topmost one, so put the toast there.
+  const dialogs = document.querySelectorAll("dialog[open]");
+  const host = dialogs.length ? dialogs[dialogs.length - 1] : document.body;
   let toast = host.querySelector(":scope > .toast");
   if (!toast) {
     toast = document.createElement("div");

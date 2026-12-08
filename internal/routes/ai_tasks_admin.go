@@ -1,0 +1,910 @@
+package routes
+
+import (
+	"errors"
+	"log/slog"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"relay-api/internal/config"
+	"relay-api/internal/db"
+	"relay-api/internal/httperr"
+	"relay-api/internal/middleware"
+	"relay-api/internal/taskprompt"
+	"relay-api/internal/util"
+)
+
+// aiProjectCodePattern keeps project codes safe for the prompt prefix and URLs.
+var aiProjectCodePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
+
+// AITaskAdmin serves the /admin/ai-projects and /admin/ai-tasks resource APIs.
+type AITaskAdmin struct {
+	secrets *util.SecretBox
+	cfg     config.Config
+}
+
+// NewAITaskAdmin wires the admin handlers.
+func NewAITaskAdmin(secrets *util.SecretBox, cfg config.Config) *AITaskAdmin {
+	return &AITaskAdmin{secrets: secrets, cfg: cfg}
+}
+
+// Register mounts the admin routes on the resource mux.
+func (h *AITaskAdmin) Register(mux *http.ServeMux) {
+	mux.HandleFunc("/admin/ai-projects", h.projects)
+	mux.HandleFunc("/admin/ai-projects/{id}", h.projectByID)
+	mux.HandleFunc("/admin/ai-tasks", h.tasks)
+	mux.HandleFunc("/admin/ai-tasks/{id}", h.taskByID)
+	mux.HandleFunc("/admin/ai-tasks/{id}/token/reset", h.taskResetToken)
+	mux.HandleFunc("/admin/ai-tasks/{id}/prompt", h.taskPrompt)
+	mux.HandleFunc("/admin/ai-tasks/{id}/comments", h.taskComment)
+	mux.HandleFunc("/admin/ai-tasks/{id}/runs", h.taskRuns)
+}
+
+type aiProjectDTO struct {
+	ID                   int64   `json:"id"`
+	Code                 string  `json:"code"`
+	Name                 string  `json:"name"`
+	Workdir              string  `json:"workdir"`
+	Description          *string `json:"description"`
+	PromptTemplate       *string `json:"prompt_template"`
+	VerifyPromptTemplate *string `json:"verify_prompt_template"`
+	Enabled              int     `json:"enabled"`
+	TaskCount            int64   `json:"task_count"`
+	CreatedAt            int64   `json:"created_at"`
+	UpdatedAt            int64   `json:"updated_at"`
+}
+
+func toAIProjectDTO(project db.AIProjectRow) aiProjectDTO {
+	return aiProjectDTO{
+		ID:                   project.ID,
+		Code:                 project.Code,
+		Name:                 project.Name,
+		Workdir:              project.Workdir,
+		Description:          project.Description,
+		PromptTemplate:       project.PromptTemplate,
+		VerifyPromptTemplate: project.VerifyPromptTemplate,
+		Enabled:              boolInt(project.Enabled),
+		TaskCount:            project.TaskCount,
+		CreatedAt:            project.CreatedAt,
+		UpdatedAt:            project.UpdatedAt,
+	}
+}
+
+type aiTaskDTO struct {
+	ID          int64   `json:"id"`
+	ProjectID   int64   `json:"project_id"`
+	ProjectCode string  `json:"project_code"`
+	Prefix      string  `json:"prefix"`
+	Title       string  `json:"title"`
+	Content     string  `json:"content"`
+	Status      int     `json:"status"`
+	Priority    int     `json:"priority"`
+	TokenPrefix string  `json:"token_prefix"`
+	RunCount    int     `json:"run_count"`
+	LastResult  *string `json:"last_result"`
+	LastComment *string `json:"last_comment"`
+	Score       *int    `json:"score"`
+	CreatedAt   int64   `json:"created_at"`
+	UpdatedAt   int64   `json:"updated_at"`
+	StartedAt   *int64  `json:"started_at"`
+	FinishedAt  *int64  `json:"finished_at"`
+	ArchivedAt  *int64  `json:"archived_at"`
+}
+
+func toAITaskDTO(task db.AITaskRow, projectCode string) aiTaskDTO {
+	return aiTaskDTO{
+		ID:          task.ID,
+		ProjectID:   task.ProjectID,
+		ProjectCode: projectCode,
+		Prefix:      taskprompt.Prefix(projectCode, task.ID),
+		Title:       task.Title,
+		Content:     task.Content,
+		Status:      task.Status,
+		Priority:    task.Priority,
+		TokenPrefix: task.TokenPrefix,
+		RunCount:    task.RunCount,
+		LastResult:  task.LastResult,
+		LastComment: task.LastComment,
+		Score:       task.Score,
+		CreatedAt:   task.CreatedAt,
+		UpdatedAt:   task.UpdatedAt,
+		StartedAt:   task.StartedAt,
+		FinishedAt:  task.FinishedAt,
+		ArchivedAt:  task.ArchivedAt,
+	}
+}
+
+type aiTaskRunDTO struct {
+	ID           int64   `json:"id"`
+	TaskID       int64   `json:"task_id"`
+	Kind         string  `json:"kind"`
+	StatusBefore int     `json:"status_before"`
+	StatusAfter  int     `json:"status_after"`
+	Result       *string `json:"result"`
+	Comment      *string `json:"comment"`
+	Score        *int    `json:"score"`
+	Source       string  `json:"source"`
+	Actor        *string `json:"actor"`
+	CreatedAt    int64   `json:"created_at"`
+}
+
+func toAITaskRunDTO(run db.AITaskRunRow) aiTaskRunDTO {
+	return aiTaskRunDTO{
+		ID:           run.ID,
+		TaskID:       run.TaskID,
+		Kind:         run.Kind,
+		StatusBefore: run.StatusBefore,
+		StatusAfter:  run.StatusAfter,
+		Result:       run.Result,
+		Comment:      run.Comment,
+		Score:        run.Score,
+		Source:       run.Source,
+		Actor:        run.Actor,
+		CreatedAt:    run.CreatedAt,
+	}
+}
+
+// ------------------------------------------------------------------ projects
+
+func (h *AITaskAdmin) projects(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		projects, err := db.ListAIProjects()
+		if err != nil {
+			internalError(w, "list ai projects", err)
+			return
+		}
+		data := make([]aiProjectDTO, 0, len(projects))
+		for _, project := range projects {
+			data = append(data, toAIProjectDTO(project))
+		}
+		httperr.WriteJSON(w, http.StatusOK, map[string]any{"data": data})
+	case http.MethodPost:
+		h.createProject(w, r)
+	default:
+		methodNotAllowed(w, "GET, POST")
+	}
+}
+
+func (h *AITaskAdmin) createProject(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Code                 string  `json:"code"`
+		Name                 string  `json:"name"`
+		Workdir              string  `json:"workdir"`
+		Description          *string `json:"description"`
+		PromptTemplate       *string `json:"promptTemplate"`
+		VerifyPromptTemplate *string `json:"verifyPromptTemplate"`
+		Enabled              *bool   `json:"enabled"`
+	}
+	if _, ok := decodeBody(w, r, &body); !ok {
+		return
+	}
+	code := strings.ToUpper(strings.TrimSpace(body.Code))
+	if !aiProjectCodePattern.MatchString(code) {
+		invalidRequest(w, "code must match [A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+		return
+	}
+	if strings.TrimSpace(body.Name) == "" || strings.TrimSpace(body.Workdir) == "" {
+		invalidRequest(w, "name and workdir are required")
+		return
+	}
+	if err := taskprompt.ValidateTemplate(derefString(body.PromptTemplate)); err != nil {
+		invalidRequest(w, "promptTemplate: "+err.Error())
+		return
+	}
+	if err := taskprompt.ValidateTemplate(derefString(body.VerifyPromptTemplate)); err != nil {
+		invalidRequest(w, "verifyPromptTemplate: "+err.Error())
+		return
+	}
+	enabled := true
+	if body.Enabled != nil {
+		enabled = *body.Enabled
+	}
+	project, err := db.CreateAIProject(db.NewAIProject{
+		Code:                 code,
+		Name:                 strings.TrimSpace(body.Name),
+		Workdir:              strings.TrimSpace(body.Workdir),
+		Description:          emptyToNil(body.Description),
+		PromptTemplate:       emptyToNil(body.PromptTemplate),
+		VerifyPromptTemplate: emptyToNil(body.VerifyPromptTemplate),
+		Enabled:              enabled,
+	})
+	if err != nil {
+		if isUniqueViolation(err) {
+			httperr.Write(w, http.StatusConflict, "A project with this code already exists", "invalid_request_error", "constraint_violation")
+			return
+		}
+		internalError(w, "create ai project", err)
+		return
+	}
+	_ = db.RecordAudit("ai_project_create", "ai_project:"+strconv.FormatInt(project.ID, 10), clientIP(r))
+	httperr.WriteJSON(w, http.StatusCreated, toAIProjectDTO(*project))
+}
+
+func (h *AITaskAdmin) projectByID(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		project, err := db.GetAIProject(id)
+		if err != nil {
+			internalError(w, "get ai project", err)
+			return
+		}
+		if project == nil {
+			httperr.NotFound(w)
+			return
+		}
+		httperr.WriteJSON(w, http.StatusOK, toAIProjectDTO(*project))
+	case http.MethodPut:
+		h.updateProject(w, r, id)
+	case http.MethodDelete:
+		removed, err := db.DeleteAIProject(id)
+		if errors.Is(err, db.ErrAIProjectHasTasks) {
+			httperr.Write(w, http.StatusConflict, "Project still has tasks; disable it instead", "invalid_request_error", "project_has_tasks")
+			return
+		}
+		if err != nil {
+			internalError(w, "delete ai project", err)
+			return
+		}
+		if !removed {
+			httperr.NotFound(w)
+			return
+		}
+		_ = db.RecordAudit("ai_project_delete", "ai_project:"+strconv.FormatInt(id, 10), clientIP(r))
+		httperr.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+	default:
+		methodNotAllowed(w, "GET, PUT, DELETE")
+	}
+}
+
+func (h *AITaskAdmin) updateProject(w http.ResponseWriter, r *http.Request, id int64) {
+	var body struct {
+		Code                 *string `json:"code"`
+		Name                 *string `json:"name"`
+		Workdir              *string `json:"workdir"`
+		Description          *string `json:"description"`
+		PromptTemplate       *string `json:"promptTemplate"`
+		VerifyPromptTemplate *string `json:"verifyPromptTemplate"`
+		Enabled              *bool   `json:"enabled"`
+	}
+	fields, ok := decodeBody(w, r, &body)
+	if !ok {
+		return
+	}
+	patch := db.AIProjectPatch{
+		Code:    body.Code,
+		Name:    body.Name,
+		Workdir: body.Workdir,
+		Enabled: body.Enabled,
+	}
+	if body.Code != nil {
+		code := strings.ToUpper(strings.TrimSpace(*body.Code))
+		if !aiProjectCodePattern.MatchString(code) {
+			invalidRequest(w, "code must match [A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+			return
+		}
+		patch.Code = &code
+	}
+	if body.Name != nil && strings.TrimSpace(*body.Name) == "" {
+		invalidRequest(w, "name must not be empty")
+		return
+	}
+	if body.Workdir != nil && strings.TrimSpace(*body.Workdir) == "" {
+		invalidRequest(w, "workdir must not be empty")
+		return
+	}
+	if body.Name != nil {
+		trimmed := strings.TrimSpace(*body.Name)
+		patch.Name = &trimmed
+	}
+	if body.Workdir != nil {
+		trimmed := strings.TrimSpace(*body.Workdir)
+		patch.Workdir = &trimmed
+	}
+	if set, value := nullableString(fields, "description"); set {
+		patch.DescriptionSet = true
+		if value != nil {
+			trimmed := strings.TrimSpace(*value)
+			patch.Description = &trimmed
+		}
+	}
+	if set, value := nullableString(fields, "promptTemplate"); set {
+		if err := taskprompt.ValidateTemplate(derefString(value)); err != nil {
+			invalidRequest(w, "promptTemplate: "+err.Error())
+			return
+		}
+		patch.PromptTemplateSet = true
+		patch.PromptTemplate = emptyToNil(value)
+	}
+	if set, value := nullableString(fields, "verifyPromptTemplate"); set {
+		if err := taskprompt.ValidateTemplate(derefString(value)); err != nil {
+			invalidRequest(w, "verifyPromptTemplate: "+err.Error())
+			return
+		}
+		patch.VerifyPromptSet = true
+		patch.VerifyPromptTemplate = emptyToNil(value)
+	}
+	project, err := db.UpdateAIProject(id, patch)
+	if err != nil {
+		if isUniqueViolation(err) {
+			httperr.Write(w, http.StatusConflict, "A project with this code already exists", "invalid_request_error", "constraint_violation")
+			return
+		}
+		internalError(w, "update ai project", err)
+		return
+	}
+	if project == nil {
+		httperr.NotFound(w)
+		return
+	}
+	_ = db.RecordAudit("ai_project_update", "ai_project:"+strconv.FormatInt(id, 10), clientIP(r))
+	httperr.WriteJSON(w, http.StatusOK, toAIProjectDTO(*project))
+}
+
+// --------------------------------------------------------------------- tasks
+
+func (h *AITaskAdmin) tasks(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet:
+		h.listTasks(w, r)
+	case http.MethodPost:
+		h.createTask(w, r)
+	default:
+		methodNotAllowed(w, "GET, POST")
+	}
+}
+
+func (h *AITaskAdmin) listTasks(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	filter := db.AITaskFilter{
+		ProjectID: parseInt64(query.Get("projectId")),
+		Query:     query.Get("q"),
+		Limit:     parseInt(query.Get("limit")),
+		Offset:    parseInt(query.Get("offset")),
+	}
+	if raw := strings.TrimSpace(query.Get("status")); raw != "" {
+		status, err := strconv.Atoi(raw)
+		if err != nil || !validAITaskStatus(status) {
+			invalidRequest(w, "status must be 0, 1, 2 or 3")
+			return
+		}
+		filter.Status = &status
+	}
+	tasks, total, err := db.ListAITasks(filter)
+	if err != nil {
+		internalError(w, "list ai tasks", err)
+		return
+	}
+	projects, err := db.ListAIProjects()
+	if err != nil {
+		internalError(w, "list ai projects", err)
+		return
+	}
+	codes := make(map[int64]string, len(projects))
+	for _, project := range projects {
+		codes[project.ID] = project.Code
+	}
+	data := make([]aiTaskDTO, 0, len(tasks))
+	for _, task := range tasks {
+		data = append(data, toAITaskDTO(task, codes[task.ProjectID]))
+	}
+	httperr.WriteJSON(w, http.StatusOK, map[string]any{"data": data, "total": total})
+}
+
+func (h *AITaskAdmin) createTask(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		ProjectID int64  `json:"projectId"`
+		Title     string `json:"title"`
+		Content   string `json:"content"`
+		Priority  *int   `json:"priority"`
+	}
+	if _, ok := decodeBody(w, r, &body); !ok {
+		return
+	}
+	if body.ProjectID <= 0 || strings.TrimSpace(body.Title) == "" || strings.TrimSpace(body.Content) == "" {
+		invalidRequest(w, "projectId, title and content are required")
+		return
+	}
+	project, err := db.GetAIProject(body.ProjectID)
+	if err != nil {
+		internalError(w, "get ai project", err)
+		return
+	}
+	if project == nil {
+		invalidRequest(w, "project not found")
+		return
+	}
+	if !project.Enabled {
+		invalidRequest(w, "project is disabled")
+		return
+	}
+	priority := 100
+	if body.Priority != nil && *body.Priority > 0 {
+		priority = *body.Priority
+	}
+	rawToken, hash, enc, prefix, err := h.newAITaskToken()
+	if err != nil {
+		internalError(w, "encrypt ai task token", err)
+		return
+	}
+	var createdBy *int64
+	if auth := middleware.AdminAuthFrom(r.Context()); auth != nil && auth.User != nil {
+		createdBy = &auth.User.ID
+	}
+	task, err := db.CreateAITask(db.NewAITask{
+		ProjectID:    body.ProjectID,
+		Title:        strings.TrimSpace(body.Title),
+		Content:      strings.TrimSpace(body.Content),
+		Priority:     priority,
+		TokenHash:    hash,
+		TokenEnc:     enc,
+		TokenPrefix:  prefix,
+		TokenRotated: nowMs(),
+		CreatedBy:    createdBy,
+	})
+	if err != nil {
+		internalError(w, "create ai task", err)
+		return
+	}
+	_ = db.RecordAudit("ai_task_create", "ai_task:"+strconv.FormatInt(task.ID, 10), clientIP(r))
+	payload, err := h.buildPrompt(*project, *task, taskprompt.KindExecute, h.baseURL(r))
+	if err != nil {
+		internalError(w, "build ai task prompt", err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httperr.WriteJSON(w, http.StatusCreated, map[string]any{
+		"task":         toAITaskDTO(*task, project.Code),
+		"token":        rawToken,
+		"callback_url": payload.CallbackURL,
+		"prompt":       payload.Prompt,
+	})
+}
+
+func (h *AITaskAdmin) taskByID(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		task, project, ok := h.loadTaskAndProject(w, id)
+		if !ok {
+			return
+		}
+		httperr.WriteJSON(w, http.StatusOK, toAITaskDTO(*task, project.Code))
+	case http.MethodPut:
+		h.updateTask(w, r, id)
+	case http.MethodDelete:
+		h.discardTask(w, r, id)
+	default:
+		methodNotAllowed(w, "GET, PUT, DELETE")
+	}
+}
+
+func (h *AITaskAdmin) updateTask(w http.ResponseWriter, r *http.Request, id int64) {
+	var body struct {
+		Title    *string `json:"title"`
+		Content  *string `json:"content"`
+		Priority *int    `json:"priority"`
+		Status   *int    `json:"status"`
+	}
+	if _, ok := decodeBody(w, r, &body); !ok {
+		return
+	}
+	task, project, ok := h.loadTaskAndProject(w, id)
+	if !ok {
+		return
+	}
+	if body.Title != nil && strings.TrimSpace(*body.Title) == "" {
+		invalidRequest(w, "title must not be empty")
+		return
+	}
+	if body.Content != nil && strings.TrimSpace(*body.Content) == "" {
+		invalidRequest(w, "content must not be empty")
+		return
+	}
+	if body.Priority != nil && *body.Priority <= 0 {
+		invalidRequest(w, "priority must be positive")
+		return
+	}
+	if body.Status != nil {
+		if !validAITaskStatus(*body.Status) {
+			invalidRequest(w, "status must be 0, 1, 2 or 3")
+			return
+		}
+		if err := db.ValidateAITaskTransition(task.Status, *body.Status, "admin"); err != nil {
+			writeAITaskTransitionError(w, err)
+			return
+		}
+	}
+	updated, err := db.UpdateAITask(id, db.AITaskPatch{
+		Title:    body.Title,
+		Content:  body.Content,
+		Priority: body.Priority,
+		Status:   body.Status,
+	})
+	if err != nil {
+		internalError(w, "update ai task", err)
+		return
+	}
+	if updated == nil {
+		httperr.NotFound(w)
+		return
+	}
+	_ = db.RecordAudit("ai_task_update", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	httperr.WriteJSON(w, http.StatusOK, toAITaskDTO(*updated, project.Code))
+}
+
+func (h *AITaskAdmin) discardTask(w http.ResponseWriter, r *http.Request, id int64) {
+	task, _, ok := h.loadTaskAndProject(w, id)
+	if !ok {
+		return
+	}
+	if task.Status != db.AITaskStatusDiscarded {
+		status := db.AITaskStatusDiscarded
+		updated, err := db.UpdateAITask(id, db.AITaskPatch{Status: &status})
+		if err != nil {
+			writeAITaskTransitionError(w, err)
+			return
+		}
+		if updated == nil {
+			httperr.NotFound(w)
+			return
+		}
+	}
+	_ = db.RecordAudit("ai_task_discard", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	httperr.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *AITaskAdmin) taskResetToken(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	_, project, ok := h.loadTaskAndProject(w, id)
+	if !ok {
+		return
+	}
+	rawToken, hash, enc, prefix, err := h.newAITaskToken()
+	if err != nil {
+		internalError(w, "encrypt ai task token", err)
+		return
+	}
+	updated, err := db.ResetAITaskToken(id, hash, enc, prefix)
+	if err != nil {
+		internalError(w, "reset ai task token", err)
+		return
+	}
+	if updated == nil {
+		httperr.NotFound(w)
+		return
+	}
+	payload, err := h.buildPrompt(*project, *updated, taskprompt.KindExecute, h.baseURL(r))
+	if err != nil {
+		internalError(w, "build ai task prompt", err)
+		return
+	}
+	_ = db.RecordAudit("ai_task_token_reset", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	w.Header().Set("Cache-Control", "no-store")
+	httperr.WriteJSON(w, http.StatusOK, map[string]any{
+		"token":        rawToken,
+		"task":         toAITaskDTO(*updated, project.Code),
+		"callback_url": payload.CallbackURL,
+		"prompt":       payload.Prompt,
+	})
+}
+
+func (h *AITaskAdmin) taskPrompt(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, "GET")
+		return
+	}
+	if !middleware.IsAdminAuth(middleware.AdminAuthFrom(r.Context())) {
+		forbiddenRole(w, "Your account has read-only access")
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	task, project, ok := h.loadTaskAndProject(w, id)
+	if !ok {
+		return
+	}
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	if kind == "" {
+		kind = taskprompt.KindExecute
+	}
+	payload, err := h.buildPrompt(*project, *task, kind, h.baseURL(r))
+	if err != nil {
+		if errors.Is(err, errUnknownPromptKind) {
+			invalidRequest(w, "kind must be execute, continue or verify")
+			return
+		}
+		internalError(w, "build ai task prompt", err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Pragma", "no-cache")
+	_ = db.RecordAudit("ai_task_prompt_copy", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	httperr.WriteJSON(w, http.StatusOK, map[string]any{
+		"kind":         kind,
+		"prefix":       payload.Prefix,
+		"callback_url": payload.CallbackURL,
+		"task_url":     payload.TaskURL,
+		"comment_url":  payload.CommentURL,
+		"token":        payload.Token,
+		"prompt":       payload.Prompt,
+	})
+}
+
+func (h *AITaskAdmin) taskComment(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	var body struct {
+		Comment string `json:"comment"`
+		Score   *int   `json:"score"`
+		Status  *int   `json:"status"`
+	}
+	if _, ok := decodeBody(w, r, &body); !ok {
+		return
+	}
+	comment := strings.TrimSpace(body.Comment)
+	if comment == "" && body.Score == nil && body.Status == nil {
+		invalidRequest(w, "comment, score or status is required")
+		return
+	}
+	if body.Score != nil && !validAIScore(*body.Score) {
+		invalidRequest(w, "score must be between 0 and 100")
+		return
+	}
+	if body.Status != nil && !validAITaskStatus(*body.Status) {
+		invalidRequest(w, "status must be 0, 1, 2 or 3")
+		return
+	}
+	task, project, ok := h.loadTaskAndProject(w, id)
+	if !ok {
+		return
+	}
+	if body.Status != nil {
+		if err := db.ValidateAITaskTransition(task.Status, *body.Status, "admin"); err != nil {
+			writeAITaskTransitionError(w, err)
+			return
+		}
+	}
+	var commentPtr *string
+	if comment != "" {
+		commentPtr = &comment
+	}
+	run, _, err := db.AppendAITaskRun(db.AITaskRunInput{
+		TaskID:  id,
+		Kind:    "comment",
+		Status:  body.Status,
+		Comment: commentPtr,
+		Score:   body.Score,
+		Source:  "admin",
+		Actor:   adminUsername(middleware.AdminAuthFrom(r.Context())),
+	})
+	if err != nil {
+		writeAITaskTransitionError(w, err)
+		return
+	}
+	updated, err := db.GetAITask(id)
+	if err != nil {
+		internalError(w, "get ai task", err)
+		return
+	}
+	_ = db.RecordAudit("ai_task_comment", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	httperr.WriteJSON(w, http.StatusOK, map[string]any{
+		"run":  toAITaskRunDTO(*run),
+		"task": toAITaskDTO(*updated, project.Code),
+	})
+}
+
+func (h *AITaskAdmin) taskRuns(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, "GET")
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	if _, _, ok := h.loadTaskAndProject(w, id); !ok {
+		return
+	}
+	query := r.URL.Query()
+	runs, err := db.ListAITaskRuns(id, parseInt(query.Get("limit")), parseInt64(query.Get("beforeId")))
+	if err != nil {
+		internalError(w, "list ai task runs", err)
+		return
+	}
+	data := make([]aiTaskRunDTO, 0, len(runs))
+	for _, run := range runs {
+		data = append(data, toAITaskRunDTO(run))
+	}
+	httperr.WriteJSON(w, http.StatusOK, map[string]any{"data": data})
+}
+
+// -------------------------------------------------------------------- helpers
+
+var errUnknownPromptKind = errors.New("unknown prompt kind")
+
+type aiPromptPayload struct {
+	Prefix      string
+	CallbackURL string
+	TaskURL     string
+	CommentURL  string
+	Token       string
+	Prompt      string
+}
+
+func (h *AITaskAdmin) buildPrompt(project db.AIProjectRow, task db.AITaskRow, kind, baseURL string) (aiPromptPayload, error) {
+	if kind != taskprompt.KindExecute && kind != taskprompt.KindContinue && kind != taskprompt.KindVerify {
+		return aiPromptPayload{}, errUnknownPromptKind
+	}
+	token, err := h.secrets.Decrypt(task.TokenEnc)
+	if err != nil {
+		return aiPromptPayload{}, err
+	}
+	taskURL := strings.TrimRight(baseURL, "/") + "/api/ai/tasks/" + strconv.FormatInt(task.ID, 10)
+	payload := aiPromptPayload{
+		Prefix:      taskprompt.Prefix(project.Code, task.ID),
+		CallbackURL: taskURL + "/results",
+		TaskURL:     taskURL,
+		CommentURL:  taskURL + "/comments",
+		Token:       token,
+	}
+	data := taskprompt.Data{
+		ProjectCode: project.Code,
+		ProjectName: project.Name,
+		Workdir:     project.Workdir,
+		TaskID:      task.ID,
+		TaskPrefix:  payload.Prefix,
+		TaskTitle:   task.Title,
+		TaskContent: task.Content,
+		TaskStatus:  task.Status,
+		CallbackURL: payload.CallbackURL,
+		TaskURL:     taskURL,
+		CommentURL:  payload.CommentURL,
+		Token:       token,
+		LastResult:  derefString(task.LastResult),
+		LastComment: derefString(task.LastComment),
+	}
+	custom := ""
+	switch kind {
+	case taskprompt.KindExecute, taskprompt.KindContinue:
+		custom = derefString(project.PromptTemplate)
+	case taskprompt.KindVerify:
+		custom = derefString(project.VerifyPromptTemplate)
+	}
+	prompt, err := taskprompt.Render(kind, custom, data)
+	if err != nil {
+		return aiPromptPayload{}, err
+	}
+	payload.Prompt = prompt
+	return payload, nil
+}
+
+func (h *AITaskAdmin) newAITaskToken() (raw, hash, enc, prefix string, err error) {
+	raw = "att_" + util.RandomToken(40)
+	hash = util.SHA256Hex(raw)
+	enc, err = h.secrets.Encrypt(raw)
+	if err != nil {
+		return "", "", "", "", err
+	}
+	prefix = raw
+	if len(prefix) > 12 {
+		prefix = prefix[:12]
+	}
+	return raw, hash, enc, prefix, nil
+}
+
+func (h *AITaskAdmin) loadTaskAndProject(w http.ResponseWriter, id int64) (*db.AITaskRow, *db.AIProjectRow, bool) {
+	task, err := db.GetAITask(id)
+	if err != nil {
+		internalError(w, "get ai task", err)
+		return nil, nil, false
+	}
+	if task == nil {
+		httperr.NotFound(w)
+		return nil, nil, false
+	}
+	project, err := db.GetAIProject(task.ProjectID)
+	if err != nil {
+		internalError(w, "get ai project", err)
+		return nil, nil, false
+	}
+	if project == nil {
+		httperr.NotFound(w)
+		return nil, nil, false
+	}
+	return task, project, true
+}
+
+func (h *AITaskAdmin) baseURL(r *http.Request) string {
+	if h.cfg.PublicBaseURL != "" {
+		return h.cfg.PublicBaseURL
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+		if index := strings.Index(proto, ","); index >= 0 {
+			proto = strings.TrimSpace(proto[:index])
+		}
+		if proto != "" {
+			scheme = proto
+		}
+	}
+	return scheme + "://" + r.Host
+}
+
+func validAITaskStatus(status int) bool {
+	return status >= db.AITaskStatusInit && status <= db.AITaskStatusDiscarded
+}
+
+func validAIScore(score int) bool {
+	return score >= 0 && score <= 100
+}
+
+func writeAITaskTransitionError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, db.ErrAITaskDiscarded):
+		httperr.Write(w, http.StatusConflict, "Task is discarded", "invalid_request_error", "task_discarded")
+	case errors.Is(err, db.ErrInvalidAITaskTransition):
+		httperr.Write(w, http.StatusConflict, "Invalid task status transition", "invalid_request_error", "invalid_status_transition")
+	default:
+		slog.Error("ai task transition", "error", err)
+		httperr.Write(w, http.StatusInternalServerError, "Internal server error", "internal_error", "internal_error")
+	}
+}
+
+func derefString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}
+
+func emptyToNil(value *string) *string {
+	if value == nil || strings.TrimSpace(*value) == "" {
+		return nil
+	}
+	cleaned := strings.TrimSpace(*value)
+	return &cleaned
+}
+
+func parseInt(raw string) int {
+	value, _ := strconv.Atoi(strings.TrimSpace(raw))
+	return value
+}
+
+func parseInt64(raw string) int64 {
+	value, _ := strconv.ParseInt(strings.TrimSpace(raw), 10, 64)
+	return value
+}

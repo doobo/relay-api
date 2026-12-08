@@ -165,6 +165,14 @@ type Config struct {
 	LogRetentionDays int
 	// LogCleanupTime is the local "HH:MM" time the daily cleanup runs.
 	LogCleanupTime string
+
+	// PublicBaseURL is the externally visible origin used when rendering AI
+	// task callback URLs. Empty derives it from the incoming request.
+	PublicBaseURL string
+	// AITaskTokenRateLimit caps requests per minute for one AI task token.
+	AITaskTokenRateLimit int
+	// AITaskBodyLimitBytes caps AI task callback bodies.
+	AITaskBodyLimitBytes int64
 }
 
 // Load reads the configuration from the process environment, applying the same
@@ -207,6 +215,9 @@ func Load() Config {
 		UsageHeaderSnapshots:      boolEnv("USAGE_HEADER_SNAPSHOTS", true),
 		LogRetentionDays:          retentionDays(),
 		LogCleanupTime:            parseCleanupTime(os.Getenv("LOG_CLEANUP_TIME")),
+		PublicBaseURL:             strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL")), "/"),
+		AITaskTokenRateLimit:      nonNegativeIntEnv("AI_TASK_TOKEN_RATE_LIMIT", 120),
+		AITaskBodyLimitBytes:      int64(intEnv("AI_TASK_BODY_LIMIT_KB", 2048)) * 1024,
 	}
 }
 

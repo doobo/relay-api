@@ -181,6 +181,73 @@ CREATE INDEX IF NOT EXISTS idx_key_daily_key ON api_key_daily_usage(api_key_id, 
 -- Covers the all-time per-config aggregate (configs page): every selected
 -- column lives in the index, so SQLite never touches the table rows.
 CREATE INDEX IF NOT EXISTS idx_usage_config_cover ON usage_logs(kind, api_config_id, status, latency_ms);
+
+/* ------------------------------------------------------------ AI task platform
+   Projects own tasks; tasks own an opaque execution token and a log of runs.
+   Status: 0 init, 1 running, 2 finished, 3 discarded. Timestamps are epoch ms. */
+CREATE TABLE IF NOT EXISTS ai_projects (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  code TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  workdir TEXT NOT NULL,
+  description TEXT,
+  prompt_template TEXT,
+  verify_prompt_template TEXT,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_tasks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  status INTEGER NOT NULL DEFAULT 0 CHECK(status IN (0, 1, 2, 3)),
+  priority INTEGER NOT NULL DEFAULT 100,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_enc TEXT NOT NULL,
+  token_prefix TEXT NOT NULL,
+  token_rotated_at INTEGER NOT NULL,
+  last_result TEXT,
+  last_comment TEXT,
+  score INTEGER,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER,
+  archived_at INTEGER,
+  FOREIGN KEY(project_id) REFERENCES ai_projects(id)
+);
+
+CREATE TABLE IF NOT EXISTS ai_task_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'result',
+  status_before INTEGER NOT NULL,
+  status_after INTEGER NOT NULL,
+  result TEXT,
+  comment TEXT,
+  score INTEGER,
+  source TEXT NOT NULL DEFAULT 'ai',
+  actor TEXT,
+  request_id TEXT,
+  idempotency_key TEXT,
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY(task_id) REFERENCES ai_tasks(id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_project_status
+  ON ai_tasks(project_id, status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_status_updated
+  ON ai_tasks(status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_ai_task_runs_task
+  ON ai_task_runs(task_id, created_at);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_task_runs_idem
+  ON ai_task_runs(task_id, idempotency_key)
+  WHERE idempotency_key IS NOT NULL;
 `
 
 // Migrate creates the schema and applies the incremental column additions that

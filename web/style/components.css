@@ -91,6 +91,18 @@ button.small {
   color: var(--accent);
 }
 
+.icon-btn[aria-pressed="true"] {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.icon-btn svg {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+
 /* Explanation behind that icon: anchored under the panel head, out of the page
    flow, so it only takes space while it is open. */
 .info-pop {
@@ -990,5 +1002,233 @@ dialog h4 {
 
   dialog .dialog-actions button {
     flex: 1 1 auto;
+  }
+}
+
+/* ------------------------------------------------------------ AI tasks */
+
+.badge.status-0 {
+  background: var(--panel-alt);
+  color: var(--muted);
+}
+
+.badge.status-1 {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.badge.status-2 {
+  background: var(--ok-soft, rgba(47, 158, 68, 0.14));
+  color: var(--ok, #2f9e44);
+}
+
+.badge.status-3 {
+  background: var(--panel-alt);
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+.prompt-preview {
+  width: 100%;
+  min-height: 150px;
+  margin-top: 8px;
+  padding: 10px;
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.run-item {
+  padding: 8px 10px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.run-item-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.run-item-head strong {
+  color: var(--text);
+}
+
+.run-item .code-block {
+  margin: 8px 0 0;
+  max-height: 180px;
+}
+
+.run-comment {
+  margin: 8px 0 0;
+  white-space: pre-wrap;
+}
+
+/* Task details get a little more room than the default dialog: the comment
+   row has a textarea plus score/status controls, and the prompt preview is
+   easier to read at this width. */
+dialog.ai-task-detail {
+  width: min(680px, 92vw);
+}
+
+/* The comment form lays its controls out in predictable rows. The textarea
+   owns a full row; the score/status/buttons row can wrap on narrow screens
+   instead of clipping the score placeholder or pushing past the dialog edge. */
+.task-comment-form {
+  align-items: center;
+  margin-bottom: 0;
+}
+
+.task-comment-form textarea {
+  flex: 1 1 100%;
+  width: 100%;
+  min-height: 64px;
+  resize: vertical;
+}
+
+.task-comment-form input {
+  flex: 0 0 120px;
+  width: 120px;
+}
+
+.task-comment-form select {
+  flex: 0 0 150px;
+  width: 150px;
+}
+
+.task-comment-form button {
+  flex: 0 0 auto;
+}
+
+@media (max-width: 520px) {
+  .task-comment-form input,
+  .task-comment-form select {
+    flex: 1 1 120px;
+    width: auto;
+  }
+
+  .task-comment-form button {
+    flex: 1 1 auto;
+  }
+}
+
+/* A right-side drawer for a project's task list. It reuses the dialog shell,
+   but pins itself to the viewport edge and fills the height. */
+dialog.ai-drawer {
+  width: min(920px, 100vw);
+  max-width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100vh;
+  max-height: 100dvh;
+  margin: 0 0 0 auto;
+  border-radius: 0;
+  border-top: 0;
+  border-right: 0;
+  border-bottom: 0;
+  box-shadow: -24px 0 60px var(--shadow-lg);
+}
+
+dialog.ai-drawer > .dialog-head .hint {
+  margin: 4px 0 0;
+}
+
+/* Feather Icons (MIT) sprite and inline icon defaults. */
+.feather-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+.ai-icon {
+  display: block;
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ai-icon.ai-icon-minimize {
+  display: none;
+}
+
+dialog.is-fullscreen .ai-icon.ai-icon-maximize {
+  display: none;
+}
+
+dialog.is-fullscreen .ai-icon.ai-icon-minimize {
+  display: block;
+}
+
+.dialog-head-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.dialog-head-row > :first-child {
+  min-width: 0;
+}
+
+.dialog-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.dialog-head-actions .icon-btn {
+  margin-top: 1px;
+}
+
+.ai-drawer-title {
+  min-width: 0;
+}
+
+dialog.ai-drawer.is-fullscreen {
+  width: 100vw;
+  max-width: 100vw;
+  border: 0;
+  box-shadow: none;
+}
+
+dialog.ai-task-detail.is-fullscreen {
+  width: 100vw;
+  max-width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-height: 100dvh;
+  margin: 0;
+  border: 0;
+  box-shadow: none;
+}
+
+html[data-role="user"] #aiTaskDetailActions {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  dialog.ai-drawer {
+    width: 100vw;
   }
 }

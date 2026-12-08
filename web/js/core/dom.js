@@ -165,6 +165,7 @@ export function askConfirm({ title, message = "", confirmLabel = "Delete", actio
  */
 export function delButton(onClick) {
   const btn = document.createElement("button");
+  btn.type = "button";
   btn.textContent = "Delete";
   btn.className = "danger small admin-only";
   btn.onclick = onClick;
@@ -173,6 +174,7 @@ export function delButton(onClick) {
 
 export function smallButton(text, onClick, className) {
   const btn = document.createElement("button");
+  btn.type = "button";
   btn.textContent = text;
   btn.className = "small admin-only";
   if (className) btn.classList.add(className);

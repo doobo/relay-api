@@ -111,3 +111,28 @@ func TestLoadTunnelTuningKnobs(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadAITaskConfig(t *testing.T) {
+	t.Setenv("DATABASE_PATH", t.TempDir()+"/gateway.db")
+	t.Setenv("PUBLIC_BASE_URL", "https://relay.example.com/")
+	t.Setenv("AI_TASK_TOKEN_RATE_LIMIT", "0")
+	t.Setenv("AI_TASK_BODY_LIMIT_KB", "1024")
+	cfg := Load()
+	if cfg.PublicBaseURL != "https://relay.example.com" {
+		t.Fatalf("PublicBaseURL = %q", cfg.PublicBaseURL)
+	}
+	if cfg.AITaskTokenRateLimit != 0 {
+		t.Fatalf("AITaskTokenRateLimit = %d, want 0 (unlimited)", cfg.AITaskTokenRateLimit)
+	}
+	if cfg.AITaskBodyLimitBytes != 1024*1024 {
+		t.Fatalf("AITaskBodyLimitBytes = %d", cfg.AITaskBodyLimitBytes)
+	}
+
+	t.Setenv("AI_TASK_TOKEN_RATE_LIMIT", "")
+	t.Setenv("AI_TASK_BODY_LIMIT_KB", "")
+	t.Setenv("PUBLIC_BASE_URL", "")
+	cfg = Load()
+	if cfg.AITaskTokenRateLimit != 120 || cfg.AITaskBodyLimitBytes != 2048*1024 || cfg.PublicBaseURL != "" {
+		t.Fatalf("defaults = %q/%d/%d", cfg.PublicBaseURL, cfg.AITaskTokenRateLimit, cfg.AITaskBodyLimitBytes)
+	}
+}
