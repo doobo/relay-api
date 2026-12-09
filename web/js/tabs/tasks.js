@@ -36,7 +36,10 @@ const state = {
   detail: null,
 };
 
-function statusBadge(status) {
+function statusBadge(status, queued = false) {
+  if (status === 0) {
+    return badge(queued ? "0 - queued" : "0 - draft", queued ? "status-1" : "status-0");
+  }
   const meta = STATUS[status] ?? { label: "unknown", className: "status-3" };
   return badge(`${status} - ${meta.label}`, meta.className);
 }
@@ -270,7 +273,7 @@ async function loadProjectTasks() {
       state.tasks.map((task) => [
         task.prefix,
         task.title,
-        statusBadge(task.status),
+        statusBadge(task.status, task.queued),
         task.executor_group || "default",
         task.executor_id
           ? (state.executors.find((executor) => executor.id === task.executor_id)?.name || `#${task.executor_id}`)
@@ -280,6 +283,7 @@ async function loadProjectTasks() {
         fmtTime(task.updated_at),
         wrapButtons(
           plainButton("View", () => openTaskDetail(task.id)),
+          ...(task.status === 0 && !task.queued ? [smallButton("Queue", () => queueTask(task))] : []),
           smallButton("Edit", () => openTaskDialog("edit", task)),
           smallButton("Discard", () =>
             askConfirm({
@@ -390,7 +394,9 @@ function renderTaskDetail(task, runs, executions = []) {
   el("aiTaskDetailTitle").textContent = `${task.prefix} ${task.title}`;
   el("aiTaskDetailPrefix").textContent = task.prefix;
   el("aiTaskDetailProject").textContent = task.project_code;
-  el("aiTaskDetailStatus").replaceChildren(statusBadge(task.status));
+  el("aiTaskDetailStatus").replaceChildren(statusBadge(task.status, task.queued));
+  el("aiTaskDetailQueued").textContent = task.queued ? "yes" : "no";
+  el("aiTaskQueue").disabled = !(task.status === 0 && !task.queued);
   el("aiTaskDetailGroup").textContent = task.executor_group || "default";
   el("aiTaskDetailExecutor").textContent = task.executor_id
     ? (state.executors.find((executor) => executor.id === task.executor_id)?.name || `#${task.executor_id}`)
@@ -559,6 +565,23 @@ async function submitComment(event) {
   }
 }
 
+async function queueTask(task) {
+  try {
+    const data = await api(`/admin/ai-tasks/${task.id}/queue`, { method: "POST" });
+    if (state.detail?.id === data.id) {
+      state.detail = data;
+      el("aiTaskDetailStatus").replaceChildren(statusBadge(data.status, data.queued));
+      el("aiTaskDetailQueued").textContent = data.queued ? "yes" : "no";
+      el("aiTaskQueue").disabled = true;
+    }
+    await loadProjectTasks();
+    await loadTasks();
+    notifyInfo("Task queued for an executor");
+  } catch (e) {
+    notifyError(e.message);
+  }
+}
+
 async function requeueTask() {
   if (!state.detail) return;
   try {
@@ -668,6 +691,9 @@ export function initTasks() {
     resetTaskToken().catch((e) => notifyError(e.message));
   };
   el("aiTaskRequeue").onclick = () => requeueTask();
+  el("aiTaskQueue").onclick = () => {
+    if (state.detail) queueTask(state.detail);
+  };
   el("aiTaskCancelExecution").onclick = () => cancelExecution();
   el("aiTaskExecutorSelect").onchange = syncExecutorGroupFromSelect;
   el("aiTaskCommentForm").onsubmit = submitComment;

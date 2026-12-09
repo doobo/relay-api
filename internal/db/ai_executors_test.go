@@ -22,6 +22,14 @@ func newTestExecutor(t *testing.T, name, group string) *AIExecutorRow {
 	return row
 }
 
+func queueTestTask(t *testing.T, id int64) {
+	t.Helper()
+	queued := true
+	if _, err := UpdateAITask(id, AITaskPatch{Queued: &queued}); err != nil {
+		t.Fatalf("queue task %d: %v", id, err)
+	}
+}
+
 func TestClaimIsExclusiveAndBusy(t *testing.T) {
 	openAITaskTestDB(t)
 	project, err := CreateAIProject(NewAIProject{Code: "P", Name: "P", Workdir: "/tmp", Enabled: true})
@@ -35,6 +43,7 @@ func TestClaimIsExclusiveAndBusy(t *testing.T) {
 	if err != nil {
 		t.Fatalf("task: %v", err)
 	}
+	queueTestTask(t, task.ID)
 	a := newTestExecutor(t, "a", "default")
 	b := newTestExecutor(t, "b", "default")
 
@@ -111,6 +120,7 @@ func TestExecutorGroupAndSpecificAssignment(t *testing.T) {
 		ProjectID: project.ID, Title: "group", Content: "c", Priority: 100,
 		ExecutorGroup: "frontend", TokenHash: "g", TokenEnc: "e", TokenPrefix: "att_g", TokenRotated: 1,
 	})
+	queueTestTask(t, groupTask.ID)
 	// b is the wrong group.
 	claimed, err := ClaimAITask(b, "bh", "opencode", time.Minute)
 	if err != nil {
@@ -128,12 +138,35 @@ func TestExecutorGroupAndSpecificAssignment(t *testing.T) {
 		ProjectID: project.ID, Title: "specific", Content: "c", Priority: 100,
 		ExecutorID: &a.ID, ExecutorGroup: "backend", TokenHash: "s", TokenEnc: "e", TokenPrefix: "att_s", TokenRotated: 1,
 	})
+	queueTestTask(t, specificTask.ID)
 	claimed, err = ClaimAITask(a, "ah2", "opencode", time.Minute)
 	if err != nil {
 		t.Fatalf("specific claim: %v", err)
 	}
 	if claimed != nil && claimed.Task.ID == specificTask.ID {
 		t.Fatal("specific task with mismatched group was claimed")
+	}
+}
+
+func TestTaskQueueRequiredForClaim(t *testing.T) {
+	openAITaskTestDB(t)
+	project, _ := CreateAIProject(NewAIProject{Code: "P", Name: "P", Workdir: "/tmp", Enabled: true})
+	task, _ := CreateAITask(NewAITask{
+		ProjectID: project.ID, Title: "draft", Content: "c", Priority: 100,
+		ExecutorGroup: "default", TokenHash: "q", TokenEnc: "e", TokenPrefix: "att_q", TokenRotated: 1,
+	})
+	executor := newTestExecutor(t, "queue", "default")
+	claimed, err := ClaimAITask(executor, "hash", "opencode", time.Minute)
+	if err != nil {
+		t.Fatalf("claim draft: %v", err)
+	}
+	if claimed != nil {
+		t.Fatalf("draft task was claimed before queue: %+v", claimed)
+	}
+	queueTestTask(t, task.ID)
+	claimed, err = ClaimAITask(executor, "hash", "opencode", time.Minute)
+	if err != nil || claimed == nil || claimed.Task.ID != task.ID {
+		t.Fatalf("queued claim = %+v, %v", claimed, err)
 	}
 }
 

@@ -244,6 +244,7 @@ type AITaskRow struct {
 	Title              string
 	Content            string
 	Status             int
+	Queued             bool
 	Priority           int
 	TokenHash          string
 	TokenEnc           string
@@ -267,7 +268,7 @@ type AITaskRow struct {
 	ArchivedAt         *int64
 }
 
-const aiTaskColumns = `id, project_id, title, content, status, priority,
+const aiTaskColumns = `id, project_id, title, content, status, queued, priority,
 	token_hash, token_enc, token_prefix, token_rotated_at,
 	last_result, last_comment, score, run_count,
 	executor_id, executor_group, current_execution_id, session_id,
@@ -280,6 +281,7 @@ func scanAITask(row interface{ Scan(...any) error }) (*AITaskRow, error) {
 		lastResult  sql.NullString
 		lastCommit  sql.NullString
 		score       sql.NullInt64
+		queued      int
 		executorID  sql.NullInt64
 		currentExec sql.NullInt64
 		sessionID   sql.NullString
@@ -290,7 +292,7 @@ func scanAITask(row interface{ Scan(...any) error }) (*AITaskRow, error) {
 		archived    sql.NullInt64
 	)
 	if err := row.Scan(
-		&task.ID, &task.ProjectID, &task.Title, &task.Content, &task.Status, &task.Priority,
+		&task.ID, &task.ProjectID, &task.Title, &task.Content, &task.Status, &queued, &task.Priority,
 		&task.TokenHash, &task.TokenEnc, &task.TokenPrefix, &task.TokenRotated,
 		&lastResult, &lastCommit, &score, &task.RunCount,
 		&executorID, &task.ExecutorGroup, &currentExec, &sessionID,
@@ -312,6 +314,7 @@ func scanAITask(row interface{ Scan(...any) error }) (*AITaskRow, error) {
 		value := int(score.Int64)
 		task.Score = &value
 	}
+	task.Queued = queued != 0
 	if executorID.Valid {
 		task.ExecutorID = &executorID.Int64
 	}
@@ -474,6 +477,7 @@ type AITaskPatch struct {
 	Content       *string
 	Priority      *int
 	Status        *int
+	Queued        *bool
 	ExecutorID    *int64
 	ExecutorIDSet bool
 	ExecutorGroup *string
@@ -502,6 +506,10 @@ func UpdateAITask(id int64, patch AITaskPatch) (*AITaskRow, error) {
 			setParts = append(setParts, "priority = ?")
 			args = append(args, *patch.Priority)
 		}
+		if patch.Queued != nil {
+			setParts = append(setParts, "queued = ?")
+			args = append(args, boolToInt(*patch.Queued))
+		}
 		if patch.ExecutorIDSet {
 			setParts = append(setParts, "executor_id = ?")
 			args = append(args, nullInt64(patch.ExecutorID))
@@ -525,6 +533,9 @@ func UpdateAITask(id int64, patch AITaskPatch) (*AITaskRow, error) {
 			}
 			if patch.Priority != nil {
 				task.Priority = *patch.Priority
+			}
+			if patch.Queued != nil {
+				task.Queued = *patch.Queued
 			}
 			if patch.ExecutorIDSet {
 				task.ExecutorID = patch.ExecutorID

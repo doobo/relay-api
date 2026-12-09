@@ -126,6 +126,7 @@ func ClaimAITask(executor *AIExecutorRow, claimHash, adapter string, lease time.
 		err := tx.QueryRow(
 			`SELECT id FROM ai_tasks
 			 WHERE status = ?
+			   AND queued = 1
 			   AND current_execution_id IS NULL
 			   AND (
 			     (executor_id IS NOT NULL AND executor_id = ? AND executor_group = ?)

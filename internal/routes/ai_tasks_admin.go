@@ -48,6 +48,7 @@ func (h *AITaskAdmin) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/ai-tasks/{id}/comments", h.taskComment)
 	mux.HandleFunc("/admin/ai-tasks/{id}/runs", h.taskRuns)
 	mux.HandleFunc("/admin/ai-tasks/{id}/executions", h.taskExecutions)
+	mux.HandleFunc("/admin/ai-tasks/{id}/queue", h.taskQueue)
 	mux.HandleFunc("/admin/ai-tasks/{id}/requeue", h.taskRequeue)
 	mux.HandleFunc("/admin/ai-tasks/{id}/cancel-execution", h.taskCancelExecution)
 }
@@ -90,6 +91,7 @@ type aiTaskDTO struct {
 	Title              string  `json:"title"`
 	Content            string  `json:"content"`
 	Status             int     `json:"status"`
+	Queued             bool    `json:"queued"`
 	Priority           int     `json:"priority"`
 	TokenPrefix        string  `json:"token_prefix"`
 	RunCount           int     `json:"run_count"`
@@ -117,6 +119,7 @@ func toAITaskDTO(task db.AITaskRow, projectCode string) aiTaskDTO {
 		Title:              task.Title,
 		Content:            task.Content,
 		Status:             task.Status,
+		Queued:             task.Queued,
 		Priority:           task.Priority,
 		TokenPrefix:        task.TokenPrefix,
 		RunCount:           task.RunCount,
@@ -523,9 +526,6 @@ func (h *AITaskAdmin) createTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = db.RecordAudit("ai_task_create", "ai_task:"+strconv.FormatInt(task.ID, 10), clientIP(r))
-	if h.hub != nil {
-		h.hub.NotifyAll()
-	}
 	payload, err := h.buildPrompt(*project, *task, taskprompt.KindExecute, h.baseURL(r))
 	if err != nil {
 		internalError(w, "build ai task prompt", err)
@@ -902,6 +902,37 @@ func (h *AITaskAdmin) taskExecutions(w http.ResponseWriter, r *http.Request) {
 	httperr.WriteJSON(w, http.StatusOK, map[string]any{"data": data})
 }
 
+func (h *AITaskAdmin) taskQueue(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	task, project, ok := h.loadTaskAndProject(w, id)
+	if !ok {
+		return
+	}
+	if task.Status != db.AITaskStatusInit {
+		invalidRequest(w, "only init tasks can be queued")
+		return
+	}
+	queued := true
+	updated, err := db.UpdateAITask(id, db.AITaskPatch{Queued: &queued})
+	if err != nil {
+		internalError(w, "queue ai task", err)
+		return
+	}
+	_ = db.RecordAudit("ai_task_queue", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	if h.hub != nil {
+		h.hub.NotifyAll()
+	}
+	httperr.WriteJSON(w, http.StatusOK, toAITaskDTO(*updated, project.Code))
+}
+
 func (h *AITaskAdmin) taskRequeue(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, "POST")
@@ -928,6 +959,7 @@ func (h *AITaskAdmin) taskRequeue(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	status := db.AITaskStatusInit
+	queued := true
 	group := task.ExecutorGroup
 	if task.ExecutorID != nil {
 		executor, err := db.GetAIExecutor(*task.ExecutorID)
@@ -939,7 +971,7 @@ func (h *AITaskAdmin) taskRequeue(w http.ResponseWriter, r *http.Request) {
 			group = executor.GroupName
 		}
 	}
-	updated, err := db.UpdateAITask(id, db.AITaskPatch{Status: &status, ExecutorGroup: &group})
+	updated, err := db.UpdateAITask(id, db.AITaskPatch{Status: &status, Queued: &queued, ExecutorGroup: &group})
 	if err != nil {
 		writeAITaskTransitionError(w, err)
 		return

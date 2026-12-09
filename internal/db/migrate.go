@@ -207,6 +207,7 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
   title TEXT NOT NULL,
   content TEXT NOT NULL,
   status INTEGER NOT NULL DEFAULT 0 CHECK(status IN (0, 1, 2, 3, 4)),
+  queued INTEGER NOT NULL DEFAULT 0,
   priority INTEGER NOT NULL DEFAULT 100,
   token_hash TEXT NOT NULL UNIQUE,
   token_enc TEXT NOT NULL,
@@ -418,6 +419,7 @@ func Migrate(db *sql.DB) error {
 		for column, definition := range map[string]string{
 			"executor_id":          "INTEGER",
 			"executor_group":       "TEXT NOT NULL DEFAULT 'default'",
+			"queued":               "INTEGER NOT NULL DEFAULT 0",
 			"current_execution_id": "INTEGER",
 			"session_id":           "TEXT",
 			"session_executor_id":  "INTEGER",
@@ -463,6 +465,7 @@ CREATE TABLE ai_tasks_new (
   title TEXT NOT NULL,
   content TEXT NOT NULL,
   status INTEGER NOT NULL DEFAULT 0 CHECK(status IN (0, 1, 2, 3, 4)),
+  queued INTEGER NOT NULL DEFAULT 0,
   priority INTEGER NOT NULL DEFAULT 100,
   token_hash TEXT NOT NULL UNIQUE,
   token_enc TEXT NOT NULL,
@@ -533,7 +536,7 @@ func rebuildAITasksStatusCheck(db *sql.DB) error {
 		"id", "project_id", "title", "content", "status", "priority",
 		"token_hash", "token_enc", "token_prefix", "token_rotated_at",
 		"last_result", "last_comment", "score", "run_count", "executor_id",
-		"executor_group", "current_execution_id", "session_id",
+		"executor_group", "queued", "current_execution_id", "session_id",
 		"session_executor_id", "executor_attempts", "created_by",
 		"created_at", "updated_at", "started_at", "finished_at", "archived_at",
 	}
