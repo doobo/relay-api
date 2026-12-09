@@ -303,6 +303,8 @@ func writeAITaskAPIError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrAITaskDiscarded):
 		httperr.Write(w, http.StatusConflict, "Task is discarded", "invalid_request_error", "task_discarded")
+	case errors.Is(err, db.ErrAITaskFailed):
+		httperr.Write(w, http.StatusConflict, "Task is failed; requeue it first", "invalid_request_error", "task_failed")
 	case errors.Is(err, db.ErrInvalidAITaskTransition):
 		httperr.Write(w, http.StatusConflict, "Invalid task status transition", "invalid_request_error", "invalid_status_transition")
 	case errors.Is(err, db.ErrInvalidAITaskStatus):

@@ -10,6 +10,7 @@ import (
 
 	"relay-api/internal/config"
 	"relay-api/internal/db"
+	"relay-api/internal/executorhub"
 	"relay-api/internal/httperr"
 	"relay-api/internal/middleware"
 	"relay-api/internal/taskprompt"
@@ -23,11 +24,17 @@ var aiProjectCodePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`
 type AITaskAdmin struct {
 	secrets *util.SecretBox
 	cfg     config.Config
+	hub     *executorhub.Hub
 }
 
 // NewAITaskAdmin wires the admin handlers.
 func NewAITaskAdmin(secrets *util.SecretBox, cfg config.Config) *AITaskAdmin {
 	return &AITaskAdmin{secrets: secrets, cfg: cfg}
+}
+
+// SetExecutorHub attaches the executor notifier (optional in tests).
+func (h *AITaskAdmin) SetExecutorHub(hub *executorhub.Hub) {
+	h.hub = hub
 }
 
 // Register mounts the admin routes on the resource mux.
@@ -40,6 +47,9 @@ func (h *AITaskAdmin) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/ai-tasks/{id}/prompt", h.taskPrompt)
 	mux.HandleFunc("/admin/ai-tasks/{id}/comments", h.taskComment)
 	mux.HandleFunc("/admin/ai-tasks/{id}/runs", h.taskRuns)
+	mux.HandleFunc("/admin/ai-tasks/{id}/executions", h.taskExecutions)
+	mux.HandleFunc("/admin/ai-tasks/{id}/requeue", h.taskRequeue)
+	mux.HandleFunc("/admin/ai-tasks/{id}/cancel-execution", h.taskCancelExecution)
 }
 
 type aiProjectDTO struct {
@@ -73,46 +83,56 @@ func toAIProjectDTO(project db.AIProjectRow) aiProjectDTO {
 }
 
 type aiTaskDTO struct {
-	ID          int64   `json:"id"`
-	ProjectID   int64   `json:"project_id"`
-	ProjectCode string  `json:"project_code"`
-	Prefix      string  `json:"prefix"`
-	Title       string  `json:"title"`
-	Content     string  `json:"content"`
-	Status      int     `json:"status"`
-	Priority    int     `json:"priority"`
-	TokenPrefix string  `json:"token_prefix"`
-	RunCount    int     `json:"run_count"`
-	LastResult  *string `json:"last_result"`
-	LastComment *string `json:"last_comment"`
-	Score       *int    `json:"score"`
-	CreatedAt   int64   `json:"created_at"`
-	UpdatedAt   int64   `json:"updated_at"`
-	StartedAt   *int64  `json:"started_at"`
-	FinishedAt  *int64  `json:"finished_at"`
-	ArchivedAt  *int64  `json:"archived_at"`
+	ID                 int64   `json:"id"`
+	ProjectID          int64   `json:"project_id"`
+	ProjectCode        string  `json:"project_code"`
+	Prefix             string  `json:"prefix"`
+	Title              string  `json:"title"`
+	Content            string  `json:"content"`
+	Status             int     `json:"status"`
+	Priority           int     `json:"priority"`
+	TokenPrefix        string  `json:"token_prefix"`
+	RunCount           int     `json:"run_count"`
+	LastResult         *string `json:"last_result"`
+	LastComment        *string `json:"last_comment"`
+	Score              *int    `json:"score"`
+	ExecutorID         *int64  `json:"executor_id"`
+	ExecutorGroup      string  `json:"executor_group"`
+	CurrentExecutionID *int64  `json:"current_execution_id"`
+	SessionID          *string `json:"session_id"`
+	ExecutorAttempts   int     `json:"executor_attempts"`
+	CreatedAt          int64   `json:"created_at"`
+	UpdatedAt          int64   `json:"updated_at"`
+	StartedAt          *int64  `json:"started_at"`
+	FinishedAt         *int64  `json:"finished_at"`
+	ArchivedAt         *int64  `json:"archived_at"`
 }
 
 func toAITaskDTO(task db.AITaskRow, projectCode string) aiTaskDTO {
 	return aiTaskDTO{
-		ID:          task.ID,
-		ProjectID:   task.ProjectID,
-		ProjectCode: projectCode,
-		Prefix:      taskprompt.Prefix(projectCode, task.ID),
-		Title:       task.Title,
-		Content:     task.Content,
-		Status:      task.Status,
-		Priority:    task.Priority,
-		TokenPrefix: task.TokenPrefix,
-		RunCount:    task.RunCount,
-		LastResult:  task.LastResult,
-		LastComment: task.LastComment,
-		Score:       task.Score,
-		CreatedAt:   task.CreatedAt,
-		UpdatedAt:   task.UpdatedAt,
-		StartedAt:   task.StartedAt,
-		FinishedAt:  task.FinishedAt,
-		ArchivedAt:  task.ArchivedAt,
+		ID:                 task.ID,
+		ProjectID:          task.ProjectID,
+		ProjectCode:        projectCode,
+		Prefix:             taskprompt.Prefix(projectCode, task.ID),
+		Title:              task.Title,
+		Content:            task.Content,
+		Status:             task.Status,
+		Priority:           task.Priority,
+		TokenPrefix:        task.TokenPrefix,
+		RunCount:           task.RunCount,
+		LastResult:         task.LastResult,
+		LastComment:        task.LastComment,
+		Score:              task.Score,
+		ExecutorID:         task.ExecutorID,
+		ExecutorGroup:      task.ExecutorGroup,
+		CurrentExecutionID: task.CurrentExecutionID,
+		SessionID:          task.SessionID,
+		ExecutorAttempts:   task.ExecutorAttempts,
+		CreatedAt:          task.CreatedAt,
+		UpdatedAt:          task.UpdatedAt,
+		StartedAt:          task.StartedAt,
+		FinishedAt:         task.FinishedAt,
+		ArchivedAt:         task.ArchivedAt,
 	}
 }
 
@@ -143,6 +163,44 @@ func toAITaskRunDTO(run db.AITaskRunRow) aiTaskRunDTO {
 		Source:       run.Source,
 		Actor:        run.Actor,
 		CreatedAt:    run.CreatedAt,
+	}
+}
+
+type aiTaskExecutionDTO struct {
+	ID             int64   `json:"id"`
+	TaskID         int64   `json:"task_id"`
+	ExecutorID     *int64  `json:"executor_id"`
+	ExecutorName   *string `json:"executor_name"`
+	Adapter        string  `json:"adapter"`
+	Status         string  `json:"status"`
+	SessionID      *string `json:"session_id"`
+	ExitCode       *int    `json:"exit_code"`
+	DurationMs     *int64  `json:"duration_ms"`
+	OutputTail     *string `json:"output_tail"`
+	Error          *string `json:"error"`
+	LeaseExpiresAt *int64  `json:"lease_expires_at"`
+	StartedAt      int64   `json:"started_at"`
+	FinishedAt     *int64  `json:"finished_at"`
+	CreatedAt      int64   `json:"created_at"`
+}
+
+func toAITaskExecutionDTO(execution db.AITaskExecutionRow) aiTaskExecutionDTO {
+	return aiTaskExecutionDTO{
+		ID:             execution.ID,
+		TaskID:         execution.TaskID,
+		ExecutorID:     execution.ExecutorID,
+		ExecutorName:   execution.ExecutorName,
+		Adapter:        execution.Adapter,
+		Status:         execution.Status,
+		SessionID:      execution.SessionID,
+		ExitCode:       execution.ExitCode,
+		DurationMs:     execution.DurationMs,
+		OutputTail:     execution.OutputTail,
+		Error:          execution.Error,
+		LeaseExpiresAt: execution.LeaseExpiresAt,
+		StartedAt:      execution.StartedAt,
+		FinishedAt:     execution.FinishedAt,
+		CreatedAt:      execution.CreatedAt,
 	}
 }
 
@@ -360,15 +418,22 @@ func (h *AITaskAdmin) tasks(w http.ResponseWriter, r *http.Request) {
 func (h *AITaskAdmin) listTasks(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	filter := db.AITaskFilter{
-		ProjectID: parseInt64(query.Get("projectId")),
-		Query:     query.Get("q"),
-		Limit:     parseInt(query.Get("limit")),
-		Offset:    parseInt(query.Get("offset")),
+		ProjectID:     parseInt64(query.Get("projectId")),
+		Query:         query.Get("q"),
+		ExecutorGroup: strings.TrimSpace(query.Get("executorGroup")),
+		Limit:         parseInt(query.Get("limit")),
+		Offset:        parseInt(query.Get("offset")),
+	}
+	if raw := strings.TrimSpace(query.Get("executorId")); raw != "" {
+		id := parseInt64(raw)
+		if id > 0 {
+			filter.ExecutorID = &id
+		}
 	}
 	if raw := strings.TrimSpace(query.Get("status")); raw != "" {
 		status, err := strconv.Atoi(raw)
 		if err != nil || !validAITaskStatus(status) {
-			invalidRequest(w, "status must be 0, 1, 2 or 3")
+			invalidRequest(w, "status must be 0, 1, 2, 3 or 4")
 			return
 		}
 		filter.Status = &status
@@ -396,16 +461,22 @@ func (h *AITaskAdmin) listTasks(w http.ResponseWriter, r *http.Request) {
 
 func (h *AITaskAdmin) createTask(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		ProjectID int64  `json:"projectId"`
-		Title     string `json:"title"`
-		Content   string `json:"content"`
-		Priority  *int   `json:"priority"`
+		ProjectID     int64   `json:"projectId"`
+		Title         string  `json:"title"`
+		Content       string  `json:"content"`
+		Priority      *int    `json:"priority"`
+		ExecutorGroup *string `json:"executorGroup"`
+		ExecutorID    *int64  `json:"executorId"`
 	}
 	if _, ok := decodeBody(w, r, &body); !ok {
 		return
 	}
 	if body.ProjectID <= 0 || strings.TrimSpace(body.Title) == "" || strings.TrimSpace(body.Content) == "" {
 		invalidRequest(w, "projectId, title and content are required")
+		return
+	}
+	group, executorID, ok := h.resolveTaskExecutor(w, body.ExecutorGroup, body.ExecutorID, "")
+	if !ok {
 		return
 	}
 	project, err := db.GetAIProject(body.ProjectID)
@@ -435,21 +506,26 @@ func (h *AITaskAdmin) createTask(w http.ResponseWriter, r *http.Request) {
 		createdBy = &auth.User.ID
 	}
 	task, err := db.CreateAITask(db.NewAITask{
-		ProjectID:    body.ProjectID,
-		Title:        strings.TrimSpace(body.Title),
-		Content:      strings.TrimSpace(body.Content),
-		Priority:     priority,
-		TokenHash:    hash,
-		TokenEnc:     enc,
-		TokenPrefix:  prefix,
-		TokenRotated: nowMs(),
-		CreatedBy:    createdBy,
+		ProjectID:     body.ProjectID,
+		Title:         strings.TrimSpace(body.Title),
+		Content:       strings.TrimSpace(body.Content),
+		Priority:      priority,
+		ExecutorID:    executorID,
+		ExecutorGroup: group,
+		TokenHash:     hash,
+		TokenEnc:      enc,
+		TokenPrefix:   prefix,
+		TokenRotated:  nowMs(),
+		CreatedBy:     createdBy,
 	})
 	if err != nil {
 		internalError(w, "create ai task", err)
 		return
 	}
 	_ = db.RecordAudit("ai_task_create", "ai_task:"+strconv.FormatInt(task.ID, 10), clientIP(r))
+	if h.hub != nil {
+		h.hub.NotifyAll()
+	}
 	payload, err := h.buildPrompt(*project, *task, taskprompt.KindExecute, h.baseURL(r))
 	if err != nil {
 		internalError(w, "build ai task prompt", err)
@@ -488,12 +564,15 @@ func (h *AITaskAdmin) taskByID(w http.ResponseWriter, r *http.Request) {
 
 func (h *AITaskAdmin) updateTask(w http.ResponseWriter, r *http.Request, id int64) {
 	var body struct {
-		Title    *string `json:"title"`
-		Content  *string `json:"content"`
-		Priority *int    `json:"priority"`
-		Status   *int    `json:"status"`
+		Title         *string `json:"title"`
+		Content       *string `json:"content"`
+		Priority      *int    `json:"priority"`
+		Status        *int    `json:"status"`
+		ExecutorGroup *string `json:"executorGroup"`
+		ExecutorID    *int64  `json:"executorId"`
 	}
-	if _, ok := decodeBody(w, r, &body); !ok {
+	fields, ok := decodeBody(w, r, &body)
+	if !ok {
 		return
 	}
 	task, project, ok := h.loadTaskAndProject(w, id)
@@ -514,7 +593,7 @@ func (h *AITaskAdmin) updateTask(w http.ResponseWriter, r *http.Request, id int6
 	}
 	if body.Status != nil {
 		if !validAITaskStatus(*body.Status) {
-			invalidRequest(w, "status must be 0, 1, 2 or 3")
+			invalidRequest(w, "status must be 0, 1, 2, 3 or 4")
 			return
 		}
 		if err := db.ValidateAITaskTransition(task.Status, *body.Status, "admin"); err != nil {
@@ -522,12 +601,62 @@ func (h *AITaskAdmin) updateTask(w http.ResponseWriter, r *http.Request, id int6
 			return
 		}
 	}
-	updated, err := db.UpdateAITask(id, db.AITaskPatch{
-		Title:    body.Title,
-		Content:  body.Content,
-		Priority: body.Priority,
-		Status:   body.Status,
-	})
+	group := task.ExecutorGroup
+	executorID := task.ExecutorID
+	if body.ExecutorGroup != nil {
+		normalized, ok := normalizeExecutorGroup(*body.ExecutorGroup)
+		if !ok {
+			invalidRequest(w, "executorGroup must match [A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+			return
+		}
+		group = normalized
+	}
+	executorSet := fieldPresent(fields, "executorId")
+	if executorSet {
+		if body.ExecutorID == nil || *body.ExecutorID <= 0 {
+			executorID = nil
+		} else {
+			executor, err := db.GetAIExecutor(*body.ExecutorID)
+			if err != nil {
+				internalError(w, "get ai executor", err)
+				return
+			}
+			if executor == nil {
+				invalidRequest(w, "executor not found")
+				return
+			}
+			if body.ExecutorGroup == nil {
+				group = executor.GroupName
+			}
+			if group != executor.GroupName {
+				httperr.Write(w, http.StatusBadRequest, "Executor group does not match executorGroup", "invalid_request_error", "executor_group_mismatch")
+				return
+			}
+			executorID = body.ExecutorID
+		}
+	} else if executorID != nil {
+		executor, err := db.GetAIExecutor(*executorID)
+		if err != nil {
+			internalError(w, "get ai executor", err)
+			return
+		}
+		if executor == nil || executor.GroupName != group {
+			httperr.Write(w, http.StatusBadRequest, "Executor group does not match executorGroup", "invalid_request_error", "executor_group_mismatch")
+			return
+		}
+	}
+	patch := db.AITaskPatch{
+		Title:         body.Title,
+		Content:       body.Content,
+		Priority:      body.Priority,
+		Status:        body.Status,
+		ExecutorGroup: &group,
+	}
+	if executorSet {
+		patch.ExecutorIDSet = true
+		patch.ExecutorID = executorID
+	}
+	updated, err := db.UpdateAITask(id, patch)
 	if err != nil {
 		internalError(w, "update ai task", err)
 		return
@@ -537,6 +666,9 @@ func (h *AITaskAdmin) updateTask(w http.ResponseWriter, r *http.Request, id int6
 		return
 	}
 	_ = db.RecordAudit("ai_task_update", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	if h.hub != nil {
+		h.hub.NotifyAll()
+	}
 	httperr.WriteJSON(w, http.StatusOK, toAITaskDTO(*updated, project.Code))
 }
 
@@ -677,7 +809,7 @@ func (h *AITaskAdmin) taskComment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Status != nil && !validAITaskStatus(*body.Status) {
-		invalidRequest(w, "status must be 0, 1, 2 or 3")
+		invalidRequest(w, "status must be 0, 1, 2, 3 or 4")
 		return
 	}
 	task, project, ok := h.loadTaskAndProject(w, id)
@@ -745,64 +877,123 @@ func (h *AITaskAdmin) taskRuns(w http.ResponseWriter, r *http.Request) {
 	httperr.WriteJSON(w, http.StatusOK, map[string]any{"data": data})
 }
 
-// -------------------------------------------------------------------- helpers
-
-var errUnknownPromptKind = errors.New("unknown prompt kind")
-
-type aiPromptPayload struct {
-	Prefix      string
-	CallbackURL string
-	TaskURL     string
-	CommentURL  string
-	Token       string
-	Prompt      string
+func (h *AITaskAdmin) taskExecutions(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, "GET")
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	if _, _, ok := h.loadTaskAndProject(w, id); !ok {
+		return
+	}
+	executions, err := db.ListAITaskExecutions(id, parseInt(r.URL.Query().Get("limit")))
+	if err != nil {
+		internalError(w, "list ai task executions", err)
+		return
+	}
+	data := make([]aiTaskExecutionDTO, 0, len(executions))
+	for _, execution := range executions {
+		data = append(data, toAITaskExecutionDTO(execution))
+	}
+	httperr.WriteJSON(w, http.StatusOK, map[string]any{"data": data})
 }
 
+func (h *AITaskAdmin) taskRequeue(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	task, project, ok := h.loadTaskAndProject(w, id)
+	if !ok {
+		return
+	}
+	if task.CurrentExecutionID != nil {
+		execution, err := db.GetAITaskExecution(*task.CurrentExecutionID)
+		if err != nil {
+			internalError(w, "get execution", err)
+			return
+		}
+		if execution != nil && execution.Status == "running" {
+			invalidRequest(w, "cancel the running execution first")
+			return
+		}
+	}
+	status := db.AITaskStatusInit
+	group := task.ExecutorGroup
+	if task.ExecutorID != nil {
+		executor, err := db.GetAIExecutor(*task.ExecutorID)
+		if err != nil {
+			internalError(w, "get ai executor", err)
+			return
+		}
+		if executor != nil {
+			group = executor.GroupName
+		}
+	}
+	updated, err := db.UpdateAITask(id, db.AITaskPatch{Status: &status, ExecutorGroup: &group})
+	if err != nil {
+		writeAITaskTransitionError(w, err)
+		return
+	}
+	_ = db.RecordAudit("ai_task_requeue", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	if h.hub != nil {
+		h.hub.NotifyAll()
+	}
+	httperr.WriteJSON(w, http.StatusOK, toAITaskDTO(*updated, project.Code))
+}
+
+func (h *AITaskAdmin) taskCancelExecution(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		methodNotAllowed(w, "POST")
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	task, project, ok := h.loadTaskAndProject(w, id)
+	if !ok {
+		return
+	}
+	if task.CurrentExecutionID == nil {
+		invalidRequest(w, "task has no running execution")
+		return
+	}
+	execution, err := db.GetAITaskExecution(*task.CurrentExecutionID)
+	if err != nil {
+		internalError(w, "get execution", err)
+		return
+	}
+	if execution == nil || execution.Status != "running" {
+		invalidRequest(w, "task has no running execution")
+		return
+	}
+	_, updated, err := db.CancelAITaskExecution(execution.ID, "cancelled by admin")
+	if err != nil {
+		internalError(w, "cancel ai task execution", err)
+		return
+	}
+	_ = db.RecordAudit("ai_task_cancel_execution", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	if h.hub != nil {
+		h.hub.NotifyAll()
+	}
+	httperr.WriteJSON(w, http.StatusOK, toAITaskDTO(*updated, project.Code))
+}
+
+// -------------------------------------------------------------------- helpers
+
 func (h *AITaskAdmin) buildPrompt(project db.AIProjectRow, task db.AITaskRow, kind, baseURL string) (aiPromptPayload, error) {
-	if kind != taskprompt.KindExecute && kind != taskprompt.KindContinue && kind != taskprompt.KindVerify {
-		return aiPromptPayload{}, errUnknownPromptKind
-	}
-	token, err := h.secrets.Decrypt(task.TokenEnc)
-	if err != nil {
-		return aiPromptPayload{}, err
-	}
-	taskURL := strings.TrimRight(baseURL, "/") + "/api/ai/tasks/" + strconv.FormatInt(task.ID, 10)
-	payload := aiPromptPayload{
-		Prefix:      taskprompt.Prefix(project.Code, task.ID),
-		CallbackURL: taskURL + "/results",
-		TaskURL:     taskURL,
-		CommentURL:  taskURL + "/comments",
-		Token:       token,
-	}
-	data := taskprompt.Data{
-		ProjectCode: project.Code,
-		ProjectName: project.Name,
-		Workdir:     project.Workdir,
-		TaskID:      task.ID,
-		TaskPrefix:  payload.Prefix,
-		TaskTitle:   task.Title,
-		TaskContent: task.Content,
-		TaskStatus:  task.Status,
-		CallbackURL: payload.CallbackURL,
-		TaskURL:     taskURL,
-		CommentURL:  payload.CommentURL,
-		Token:       token,
-		LastResult:  derefString(task.LastResult),
-		LastComment: derefString(task.LastComment),
-	}
-	custom := ""
-	switch kind {
-	case taskprompt.KindExecute, taskprompt.KindContinue:
-		custom = derefString(project.PromptTemplate)
-	case taskprompt.KindVerify:
-		custom = derefString(project.VerifyPromptTemplate)
-	}
-	prompt, err := taskprompt.Render(kind, custom, data)
-	if err != nil {
-		return aiPromptPayload{}, err
-	}
-	payload.Prompt = prompt
-	return payload, nil
+	return buildAITaskPrompt(h.secrets, project, task, kind, baseURL)
 }
 
 func (h *AITaskAdmin) newAITaskToken() (raw, hash, enc, prefix string, err error) {
@@ -861,7 +1052,55 @@ func (h *AITaskAdmin) baseURL(r *http.Request) string {
 }
 
 func validAITaskStatus(status int) bool {
-	return status >= db.AITaskStatusInit && status <= db.AITaskStatusDiscarded
+	return status >= db.AITaskStatusInit && status <= db.AITaskStatusFailed
+}
+
+var aiExecutorGroupPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`)
+
+func normalizeExecutorGroup(raw string) (string, bool) {
+	group := strings.TrimSpace(raw)
+	if group == "" {
+		group = "default"
+	}
+	if !aiExecutorGroupPattern.MatchString(group) {
+		return "", false
+	}
+	return group, true
+}
+
+func (h *AITaskAdmin) resolveTaskExecutor(w http.ResponseWriter, groupPtr *string, executorIDPtr *int64, currentGroup string) (string, *int64, bool) {
+	group := currentGroup
+	if group == "" {
+		group = "default"
+	}
+	if groupPtr != nil {
+		normalized, ok := normalizeExecutorGroup(*groupPtr)
+		if !ok {
+			invalidRequest(w, "executorGroup must match [A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+			return "", nil, false
+		}
+		group = normalized
+	}
+	if executorIDPtr == nil || *executorIDPtr <= 0 {
+		return group, nil, true
+	}
+	executor, err := db.GetAIExecutor(*executorIDPtr)
+	if err != nil {
+		internalError(w, "get ai executor", err)
+		return "", nil, false
+	}
+	if executor == nil {
+		invalidRequest(w, "executor not found")
+		return "", nil, false
+	}
+	if groupPtr == nil {
+		group = executor.GroupName
+	}
+	if group != executor.GroupName {
+		httperr.Write(w, http.StatusBadRequest, "Executor group does not match executorGroup", "invalid_request_error", "executor_group_mismatch")
+		return "", nil, false
+	}
+	return group, executorIDPtr, true
 }
 
 func validAIScore(score int) bool {
@@ -872,6 +1111,8 @@ func writeAITaskTransitionError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, db.ErrAITaskDiscarded):
 		httperr.Write(w, http.StatusConflict, "Task is discarded", "invalid_request_error", "task_discarded")
+	case errors.Is(err, db.ErrAITaskFailed):
+		httperr.Write(w, http.StatusConflict, "Task is failed; requeue it first", "invalid_request_error", "task_failed")
 	case errors.Is(err, db.ErrInvalidAITaskTransition):
 		httperr.Write(w, http.StatusConflict, "Invalid task status transition", "invalid_request_error", "invalid_status_transition")
 	default:

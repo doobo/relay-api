@@ -11,6 +11,7 @@ import { initTabBar, refreshActiveTab, registerTab, restoreTabFromHash, selectTa
 import { initTheme } from "./core/theme.js";
 import { initConfigs, loadConfigs } from "./tabs/configs.js";
 import { loadDashboard } from "./tabs/dashboard.js";
+import { initExecutors, loadExecutors } from "./tabs/executors.js";
 import { initKeys, loadKeys } from "./tabs/keys.js";
 import { loadLogs } from "./tabs/logs.js";
 import { initModels, loadModels } from "./tabs/models.js";
@@ -27,6 +28,7 @@ const tabs = {
   keys: loadKeys,
   configs: loadConfigs,
   tasks: loadTasks,
+  executors: loadExecutors,
   usage: loadUsage,
   logs: loadLogs,
   settings: loadSettings,
@@ -46,6 +48,7 @@ function init() {
   initKeys();
   initConfigs();
   initTasks();
+  initExecutors();
   initUsage();
   initSettings();
 

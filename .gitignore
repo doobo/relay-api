@@ -4,6 +4,8 @@
 # Compiled binary.
 /relay-api
 /relay-api.exe
+/relay-executor
+/relay-executor.exe
 
 # Local environment overrides.
 .env

@@ -178,7 +178,7 @@ func TestValidateAITaskTransition(t *testing.T) {
 		{2, 1, "ai", false},
 		{2, 1, "admin", true},
 		{1, 3, "admin", true},
-		{2, 0, "admin", false},
+		{2, 0, "admin", true},
 		{3, 1, "admin", false},
 		{1, 2, "verifier", false},
 	}

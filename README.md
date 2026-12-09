@@ -17,6 +17,7 @@ OpenAI 兼容的 API 中转网关，后端使用 Go 实现，前端管理界面�
 - 全局 IP 黑白名单：支持 IPv4/IPv6 单地址与 CIDR 网段，设置页保存后立即生效，回环地址始终放行
 - 审计与用量落库，按 `LOG_RETENTION_DAYS` 每日定时清理；用量日志记录调用方 IP（兼容 `CF-Connecting-IP`），可点开详情查看客户端与上游请求头（敏感头打码）
 - AI 任务平台：按项目下发任务、生成执行提示语、任务 token 回传执行结果/评论/分数，并支持其它 AI 用同一任务 token 验证结果
+- AI 执行器：独立 `relay-executor` 自动注册，支持 HTTP/2 SSE、WebSocket、HTTP 轮询，调用 `opencode run` 并续接 session；任务可指定分组/执行器，失败进入 `4 - failed`
 - 单端口 HTTP/1.1 + h2c，`SIGINT`/`SIGTERM` 优雅退出
 
 ### Provider 类型
@@ -124,7 +125,7 @@ SECRET_KEY_FILE=/var/lib/relay-api/.secret-key ./relay-api
 
 ## AI 任务平台
 
-后台的 **AI Tasks** 页签先显示 AI 项目列表；点击项目的 **Details** 后从右侧抽屉查看该项目的任务列表，再打开任务详情、复制提示语或处理执行记录。抽屉和任务详情使用 Feather Icons 的 maximize/minimize 图标切换全屏/退出全屏，右上角提供关闭图标。任务状态：`0` 初始化、`1` 执行中、`2` 执行完成、`3` 已废弃。
+后台的 **AI Tasks** 页签先显示 AI 项目列表；点击项目的 **Details** 后从右侧抽屉查看该项目的任务列表，再打开任务详情、复制提示语或处理执行记录。抽屉和任务详情使用 Feather Icons 的 maximize/minimize 图标切换全屏/退出全屏，右上角提供关闭图标。任务状态：`0` 初始化、`1` 执行中、`2` 执行完成、`3` 已废弃、`4` 失败（执行器模式）。
 
 每个项目维护 `code`（例如 `AI-DEV`）、名称、项目目录和可选提示语模板。创建任务时自动生成：
 
@@ -162,6 +163,64 @@ curl -X POST https://relay.example.com/api/ai/tasks/42/comments \
 ```
 
 任务 token 只在任务范围内有效，不能跨任务查询；重置 token 后旧 token 立即失效。token 使用 `SecretBox` 加密存储，管理页可通过「Copy prompt」按需解密显示。
+
+## AI 执行器
+
+AI Tasks 支持独立的 `relay-executor` 进程执行任务。管理后台有独立的 **Executors** 页签：
+
+- **New executor token**：为每台机器创建独立执行器记录和 `aex_` token，可分别配置模型/分组/传输。
+- **Copy enrollment**：复制自动注册的完整启动命令和 `executor.json`，执行器首次启动时用 enrollment token 换取自己的 `aex_` token，并保存到本地 state file（默认权限 `0600`）。
+
+```bash
+# 构建执行器（服务端仍用 make build）
+make build-executor
+
+# 启动：授权参数可以指向本地文件
+./relay-executor serve --config /etc/relay-executor/executor.json
+
+# 也可以在命令行覆盖执行模型
+./relay-executor serve --config /etc/relay-executor/executor.json \
+  --model relay_proxy/deepseek-v4.1-flash-new
+```
+
+`executor.example.json` 是完整示例。关键配置：
+
+- `server_url`：relay-api 地址。
+- `enrollment_token` / `enrollment_token_file`：首次注册用；之后使用 state file 中的 `aex_` token。
+- `group`：执行器分组，默认 `default`；只允许 `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`。修改分组必须修改配置并重启执行器。
+- `transport`：`h2`（默认，SSE over h2/h2c）、`websocket` 或 `poll`；`poll_interval` 默认 `5s`。
+- `model` / `opencode.model`：执行模型，例如 `relay_proxy/deepseek-v4.1-flash-new`。也可以命令行传 `--model` 或环境变量 `RELAY_MODEL` / `OPENCODE_MODEL`；留空会使用 OpenCode 默认模型（免费模型可能有额度限制）。
+- `opencode.auto`：默认 `true`，对应 `opencode run --auto`；可设为 `false` 关闭自动批准。
+- `workdir_root`：只允许执行该目录下的项目。
+
+任务可指定 `executorGroup`（默认 `default`）和可选的具体 `executorId`。未指定执行器时由同组任意在线执行器认领；指定执行器时其分组必须与任务分组一致。执行器默认单并发，正在执行任务时不会领取新任务。
+
+任务状态：`0` 初始化、`1` 执行中、`2` 完成、`3` 废弃、`4` 失败。执行器失败、租约过期或服务重启中断会进入 `4 - failed`，管理员可 **Requeue** 后重新执行。成功执行会保存 `sessionId`，同一执行器下次继续时自动使用 `opencode --session`。
+
+执行器管理支持 Offline/Online、刷新授权码、查看在线/忙碌状态。Enrollment token 可设置有效期（默认永久），过期后注册返回 `403 enrollment_expired`。
+
+### 执行器环境变量
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `AI_EXECUTOR_ENABLED` | `1` | 是否启用执行器控制面 |
+| `AI_EXECUTOR_AUTO_REGISTER` | `1` | 是否允许自动注册 |
+| `AI_EXECUTOR_ENROLL_TOKEN` | 空 | 覆盖自动生成的 enrollment token |
+| `AI_EXECUTOR_ENROLL_EXPIRES_AT` | `0` | 环境变量 enrollment token 的过期时间（epoch ms，0=永久） |
+| `AI_EXECUTOR_REGISTER_RATE_LIMIT` | `10` | 单 IP 每分钟注册次数 |
+| `AI_EXECUTOR_ALLOWED_ADAPTERS` | `opencode` | 自动注册允许的 adapter，逗号分隔 |
+| `AI_EXECUTOR_DEFAULT_MODEL` | 空 | 生成执行器授权配置时写入的默认模型，例如 `relay_proxy/deepseek-v4.1-flash-new` |
+| `AI_EXECUTOR_LEASE_SEC` | `120` | 任务租约时长 |
+| `AI_EXECUTOR_HEARTBEAT_SEC` | `30` | 心跳间隔 |
+| `AI_EXECUTOR_OFFLINE_SEC` | `90` | 超过多久无心跳视为离线 |
+| `AI_EXECUTOR_CLAIM_WAIT_SEC` | `25` | HTTP 长轮询最长等待 |
+| `AI_EXECUTOR_POLL_INTERVAL_MS` | `5000` | 默认轮询间隔 |
+| `AI_EXECUTOR_TOKEN_RATE_LIMIT` | `600` | 单执行器每分钟请求上限 |
+| `AI_EXECUTOR_BODY_LIMIT_KB` | `2048` | 执行器上报 body 上限 |
+| `AI_EXECUTOR_OUTPUT_TAIL_KB` | `16` | 保存的输出摘要大小 |
+| `AI_EXECUTOR_SSE_PING_SEC` | `15` | SSE ping 间隔 |
+
+> 执行器会在宿主机运行 `opencode`，请使用专用低权限用户/容器，限制 `workdir_root`；`--auto` 默认开启，未隔离环境建议在执行器配置中关闭。
 
 ## Provider 自定义 Header 与会话标识
 
@@ -217,8 +276,10 @@ OpenAI 格式的客户端（OpenCode、绝大多数 agent）不会把 `reasoning
 | `/open/*` | API Key | 非 AI 配置的 JSON 转发，按配置的 mount 挂载 |
 | `/free/*` | 无（按配置内限额） | 公开的原始流式隧道，请求体直接透传 |
 | `/admin/auth/*` | 登录会话 | 登录、登出、当前用户、改密、重置、用户管理 |
-| `/admin/*` | 登录会话 / `ADMIN_TOKEN` | 统计、用量、日志、provider、模型、model-route、API Key、API 配置、AI 项目与任务 |
+| `/admin/*` | 登录会话 / `ADMIN_TOKEN` | 统计、用量、日志、provider、模型、model-route、API Key、API 配置、AI 项目/任务、执行器与 enrollment |
 | `/api/ai/tasks/{id}/...` | 任务 token | AI 任务查询、结果回传、状态更新、验证评论 |
+| `/api/ai/executors/register` | Enrollment token | 执行器自动注册 |
+| `/api/ai/executors/*` | 执行器 token | 认领、SSE/WebSocket、心跳、结果、失败、释放 |
 
 `/free` 默认会把客户端的 `Authorization`、`Cookie` 等头过滤掉，不会转发给上游。如果上游需要调用方自己的凭据，在该 API 配置里勾选 **passthrough client headers**：开启后 `/free` 透传客户端请求头（`Host`、`Content-Length`、`Connection`、`Accept-Encoding` 等由传输层管理的头除外）。该选项只对 `/free` 生效，`/open` 始终不透传，避免把网关自己的 API Key 泄漏给上游。
 
@@ -229,6 +290,8 @@ OpenAI 格式的客户端（OpenCode、绝大多数 agent）不会把 `reasoning
 ```
 .
 ├── main.go                  # 程序入口：装配中间件、路由、原生 h2c 服务与优雅退出
+├── cmd/relay-executor/      # 独立执行器二进制入口
+├── executor.example.json    # 执行器配置示例
 ├── go.mod / go.sum
 ├── deploy/relay-api.service # systemd 示例（LimitNOFILE / GOMEMLIMIT）
 ├── task.md                  # 原始任务说明
@@ -335,6 +398,7 @@ make clean-dist                       # 删除 dist/
 | 模块 | 协议 | 用途 |
 | --- | --- | --- |
 | `golang.org/x/crypto` | BSD-3-Clause | bcrypt 密码哈希、登录挑战的 nacl/box |
+| `github.com/coder/websocket` | ISC | 执行器 WebSocket 传输 |
 | `modernc.org/sqlite` | BSD-3-Clause | 纯 Go SQLite 驱动；内嵌的 SQLite 本体为 Public Domain |
 | `modernc.org/libc`、`modernc.org/mathutil`、`modernc.org/memory` | BSD-3-Clause | 间接依赖（`modernc.org/sqlite` 使用） |
 | `golang.org/x/sys` | BSD-3-Clause | Linux/macOS 上设置 `SO_REUSEPORT`（`LISTEN_REUSEPORT`）；其余为间接依赖 |

@@ -1028,6 +1028,11 @@ dialog h4 {
   text-decoration: line-through;
 }
 
+.badge.status-4 {
+  background: var(--danger-soft, rgba(224, 49, 49, 0.14));
+  color: var(--danger, #e03131);
+}
+
 .prompt-preview {
   width: 100%;
   min-height: 150px;

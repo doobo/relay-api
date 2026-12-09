@@ -173,6 +173,24 @@ type Config struct {
 	AITaskTokenRateLimit int
 	// AITaskBodyLimitBytes caps AI task callback bodies.
 	AITaskBodyLimitBytes int64
+
+	// AI executor control plane.
+	AIExecutorEnabled           bool
+	AIExecutorAutoRegister      bool
+	AIExecutorEnrollToken       string
+	AIExecutorEnrollExpiresAt   int64
+	AIExecutorRegisterRateLimit int
+	AIExecutorAllowedAdapters   []string
+	AIExecutorDefaultModel      string
+	AIExecutorLeaseSec          int
+	AIExecutorHeartbeatSec      int
+	AIExecutorOfflineSec        int
+	AIExecutorClaimWaitSec      int
+	AIExecutorPollIntervalMs    int
+	AIExecutorTokenRateLimit    int
+	AIExecutorBodyLimitBytes    int64
+	AIExecutorOutputTailKB      int
+	AIExecutorSSEPingSec        int
 }
 
 // Load reads the configuration from the process environment, applying the same
@@ -182,42 +200,58 @@ func Load() Config {
 	ensureParentDir(databasePath)
 
 	return Config{
-		Port:                      intEnv("PORT", 5630),
-		DatabasePath:              databasePath,
-		AdminToken:                os.Getenv("ADMIN_TOKEN"),
-		AdminDefaultUsername:      getenv("ADMIN_DEFAULT_USERNAME", "admin"),
-		AdminDefaultPassword:      getenv("ADMIN_DEFAULT_PASSWORD", "admin123"),
-		AdminSessionTTLMs:         int64(intEnv("ADMIN_SESSION_TTL_HOURS", 24)) * 3_600_000,
-		AdminLoginRateLimit:       intEnv("ADMIN_LOGIN_RATE_LIMIT", 10),
-		LogLevel:                  parseLogLevel(os.Getenv("LOG_LEVEL")),
-		MaxOpenFiles:              intEnv("MAX_OPEN_FILES", 65535),
-		RequestSizeLimitBytes:     int64(intEnv("REQUEST_SIZE_LIMIT_MB", 10)) * 1024 * 1024,
-		RequestTimeoutMs:          intEnv("REQUEST_TIMEOUT_MS", 120_000),
-		StreamIdleTimeoutMs:       intEnv("STREAM_IDLE_TIMEOUT_MS", 60_000),
-		ServerIdleTimeoutMs:       intEnv("SERVER_IDLE_TIMEOUT_MS", 75_000),
-		SendTimeoutMs:             intEnv("SEND_TIMEOUT_MS", 60_000),
-		UpstreamMaxRetries:        nonNegativeIntEnv("UPSTREAM_MAX_RETRIES", 1),
-		UpstreamRetryBaseMs:       intEnv("UPSTREAM_RETRY_BASE_MS", 250),
-		UpstreamRetryMaxMs:        intEnv("UPSTREAM_RETRY_MAX_MS", 4_000),
-		UpstreamHeaderTimeoutMs:   intEnv("UPSTREAM_HEADER_TIMEOUT_MS", 30_000),
-		UpstreamBreakerThreshold:  nonNegativeIntEnv("UPSTREAM_BREAKER_THRESHOLD", 5),
-		UpstreamBreakerCooldownMs: intEnv("UPSTREAM_BREAKER_COOLDOWN_MS", 30_000),
-		AccessLogSkipPrefixes:     splitPrefixes(getenv("ACCESS_LOG_SKIP_PREFIXES", "/free,/health")),
-		AccessLogSample:           intEnv("ACCESS_LOG_SAMPLE", 1),
-		TunnelUsageSample:         intEnv("TUNNEL_USAGE_SAMPLE", 10),
-		TunnelCopyBufferKB:        intEnv("TUNNEL_COPY_BUFFER_KB", 64),
-		H2CMaxConcurrentStreams:   intEnv("H2C_MAX_CONCURRENT_STREAMS", 2048),
-		H2CReadFrameKB:            clampInt(intEnv("H2C_READ_FRAME_KB", 64), 16, 16*1024),
-		H2CStreamBufferKB:         clampInt(intEnv("H2C_STREAM_BUFFER_KB", 1024), 64, 4095),
-		H2CConnectionBufferKB:     clampInt(intEnv("H2C_CONNECTION_BUFFER_KB", 2048), 64, 4095),
-		H2CDisableClientPriority:  boolEnv("H2C_DISABLE_CLIENT_PRIORITY", false),
-		ListenReusePort:           clampInt(intEnv("LISTEN_REUSEPORT", 1), 1, 64),
-		UsageHeaderSnapshots:      boolEnv("USAGE_HEADER_SNAPSHOTS", true),
-		LogRetentionDays:          retentionDays(),
-		LogCleanupTime:            parseCleanupTime(os.Getenv("LOG_CLEANUP_TIME")),
-		PublicBaseURL:             strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL")), "/"),
-		AITaskTokenRateLimit:      nonNegativeIntEnv("AI_TASK_TOKEN_RATE_LIMIT", 120),
-		AITaskBodyLimitBytes:      int64(intEnv("AI_TASK_BODY_LIMIT_KB", 2048)) * 1024,
+		Port:                        intEnv("PORT", 5630),
+		DatabasePath:                databasePath,
+		AdminToken:                  os.Getenv("ADMIN_TOKEN"),
+		AdminDefaultUsername:        getenv("ADMIN_DEFAULT_USERNAME", "admin"),
+		AdminDefaultPassword:        getenv("ADMIN_DEFAULT_PASSWORD", "admin123"),
+		AdminSessionTTLMs:           int64(intEnv("ADMIN_SESSION_TTL_HOURS", 24)) * 3_600_000,
+		AdminLoginRateLimit:         intEnv("ADMIN_LOGIN_RATE_LIMIT", 10),
+		LogLevel:                    parseLogLevel(os.Getenv("LOG_LEVEL")),
+		MaxOpenFiles:                intEnv("MAX_OPEN_FILES", 65535),
+		RequestSizeLimitBytes:       int64(intEnv("REQUEST_SIZE_LIMIT_MB", 10)) * 1024 * 1024,
+		RequestTimeoutMs:            intEnv("REQUEST_TIMEOUT_MS", 120_000),
+		StreamIdleTimeoutMs:         intEnv("STREAM_IDLE_TIMEOUT_MS", 60_000),
+		ServerIdleTimeoutMs:         intEnv("SERVER_IDLE_TIMEOUT_MS", 75_000),
+		SendTimeoutMs:               intEnv("SEND_TIMEOUT_MS", 60_000),
+		UpstreamMaxRetries:          nonNegativeIntEnv("UPSTREAM_MAX_RETRIES", 1),
+		UpstreamRetryBaseMs:         intEnv("UPSTREAM_RETRY_BASE_MS", 250),
+		UpstreamRetryMaxMs:          intEnv("UPSTREAM_RETRY_MAX_MS", 4_000),
+		UpstreamHeaderTimeoutMs:     intEnv("UPSTREAM_HEADER_TIMEOUT_MS", 30_000),
+		UpstreamBreakerThreshold:    nonNegativeIntEnv("UPSTREAM_BREAKER_THRESHOLD", 5),
+		UpstreamBreakerCooldownMs:   intEnv("UPSTREAM_BREAKER_COOLDOWN_MS", 30_000),
+		AccessLogSkipPrefixes:       splitPrefixes(getenv("ACCESS_LOG_SKIP_PREFIXES", "/free,/health")),
+		AccessLogSample:             intEnv("ACCESS_LOG_SAMPLE", 1),
+		TunnelUsageSample:           intEnv("TUNNEL_USAGE_SAMPLE", 10),
+		TunnelCopyBufferKB:          intEnv("TUNNEL_COPY_BUFFER_KB", 64),
+		H2CMaxConcurrentStreams:     intEnv("H2C_MAX_CONCURRENT_STREAMS", 2048),
+		H2CReadFrameKB:              clampInt(intEnv("H2C_READ_FRAME_KB", 64), 16, 16*1024),
+		H2CStreamBufferKB:           clampInt(intEnv("H2C_STREAM_BUFFER_KB", 1024), 64, 4095),
+		H2CConnectionBufferKB:       clampInt(intEnv("H2C_CONNECTION_BUFFER_KB", 2048), 64, 4095),
+		H2CDisableClientPriority:    boolEnv("H2C_DISABLE_CLIENT_PRIORITY", false),
+		ListenReusePort:             clampInt(intEnv("LISTEN_REUSEPORT", 1), 1, 64),
+		UsageHeaderSnapshots:        boolEnv("USAGE_HEADER_SNAPSHOTS", true),
+		LogRetentionDays:            retentionDays(),
+		LogCleanupTime:              parseCleanupTime(os.Getenv("LOG_CLEANUP_TIME")),
+		PublicBaseURL:               strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL")), "/"),
+		AITaskTokenRateLimit:        nonNegativeIntEnv("AI_TASK_TOKEN_RATE_LIMIT", 120),
+		AITaskBodyLimitBytes:        int64(intEnv("AI_TASK_BODY_LIMIT_KB", 2048)) * 1024,
+		AIExecutorEnabled:           boolEnv("AI_EXECUTOR_ENABLED", true),
+		AIExecutorAutoRegister:      boolEnv("AI_EXECUTOR_AUTO_REGISTER", true),
+		AIExecutorEnrollToken:       strings.TrimSpace(os.Getenv("AI_EXECUTOR_ENROLL_TOKEN")),
+		AIExecutorEnrollExpiresAt:   int64(nonNegativeIntEnv("AI_EXECUTOR_ENROLL_EXPIRES_AT", 0)),
+		AIExecutorRegisterRateLimit: nonNegativeIntEnv("AI_EXECUTOR_REGISTER_RATE_LIMIT", 10),
+		AIExecutorAllowedAdapters:   splitPrefixes(getenv("AI_EXECUTOR_ALLOWED_ADAPTERS", "opencode")),
+		AIExecutorDefaultModel:      strings.TrimSpace(os.Getenv("AI_EXECUTOR_DEFAULT_MODEL")),
+		AIExecutorLeaseSec:          intEnv("AI_EXECUTOR_LEASE_SEC", 120),
+		AIExecutorHeartbeatSec:      intEnv("AI_EXECUTOR_HEARTBEAT_SEC", 30),
+		AIExecutorOfflineSec:        intEnv("AI_EXECUTOR_OFFLINE_SEC", 90),
+		AIExecutorClaimWaitSec:      intEnv("AI_EXECUTOR_CLAIM_WAIT_SEC", 25),
+		AIExecutorPollIntervalMs:    intEnv("AI_EXECUTOR_POLL_INTERVAL_MS", 5000),
+		AIExecutorTokenRateLimit:    nonNegativeIntEnv("AI_EXECUTOR_TOKEN_RATE_LIMIT", 600),
+		AIExecutorBodyLimitBytes:    int64(intEnv("AI_EXECUTOR_BODY_LIMIT_KB", 2048)) * 1024,
+		AIExecutorOutputTailKB:      intEnv("AI_EXECUTOR_OUTPUT_TAIL_KB", 16),
+		AIExecutorSSEPingSec:        intEnv("AI_EXECUTOR_SSE_PING_SEC", 15),
 	}
 }
 

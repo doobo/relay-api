@@ -15,16 +15,19 @@ const (
 	AITaskStatusRunning   = 1
 	AITaskStatusFinished  = 2
 	AITaskStatusDiscarded = 3
+	AITaskStatusFailed    = 4
 )
 
 var (
-	// ErrInvalidAITaskStatus is returned for a status outside 0..3.
+	// ErrInvalidAITaskStatus is returned for a status outside 0..4.
 	ErrInvalidAITaskStatus = errors.New("invalid ai task status")
 	// ErrInvalidAITaskTransition is returned when the actor may not make the
 	// requested status change (for example an AI token reopening a task).
 	ErrInvalidAITaskTransition = errors.New("invalid ai task status transition")
 	// ErrAITaskDiscarded is returned when an AI token writes to a discarded task.
 	ErrAITaskDiscarded = errors.New("ai task is discarded")
+	// ErrAITaskFailed is returned when a write targets a failed task.
+	ErrAITaskFailed = errors.New("ai task is failed")
 )
 
 // AIProjectRow is one project that owns AI tasks.
@@ -208,6 +211,12 @@ func DeleteAIProject(id int64) (bool, error) {
 		); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(
+			`DELETE FROM ai_task_executions WHERE task_id IN (SELECT id FROM ai_tasks WHERE project_id = ?)`,
+			id,
+		); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(`DELETE FROM ai_tasks WHERE project_id = ?`, id); err != nil {
 			return err
 		}
@@ -230,49 +239,63 @@ func DeleteAIProject(id int64) (bool, error) {
 
 // AITaskRow is one task dispatched to an AI.
 type AITaskRow struct {
-	ID           int64
-	ProjectID    int64
-	Title        string
-	Content      string
-	Status       int
-	Priority     int
-	TokenHash    string
-	TokenEnc     string
-	TokenPrefix  string
-	TokenRotated int64
-	LastResult   *string
-	LastComment  *string
-	Score        *int
-	RunCount     int
-	CreatedBy    *int64
-	CreatedAt    int64
-	UpdatedAt    int64
-	StartedAt    *int64
-	FinishedAt   *int64
-	ArchivedAt   *int64
+	ID                 int64
+	ProjectID          int64
+	Title              string
+	Content            string
+	Status             int
+	Priority           int
+	TokenHash          string
+	TokenEnc           string
+	TokenPrefix        string
+	TokenRotated       int64
+	LastResult         *string
+	LastComment        *string
+	Score              *int
+	RunCount           int
+	ExecutorID         *int64
+	ExecutorGroup      string
+	CurrentExecutionID *int64
+	SessionID          *string
+	SessionExecutorID  *int64
+	ExecutorAttempts   int
+	CreatedBy          *int64
+	CreatedAt          int64
+	UpdatedAt          int64
+	StartedAt          *int64
+	FinishedAt         *int64
+	ArchivedAt         *int64
 }
 
 const aiTaskColumns = `id, project_id, title, content, status, priority,
 	token_hash, token_enc, token_prefix, token_rotated_at,
-	last_result, last_comment, score, run_count, created_by,
-	created_at, updated_at, started_at, finished_at, archived_at`
+	last_result, last_comment, score, run_count,
+	executor_id, executor_group, current_execution_id, session_id,
+	session_executor_id, executor_attempts,
+	created_by, created_at, updated_at, started_at, finished_at, archived_at`
 
 func scanAITask(row interface{ Scan(...any) error }) (*AITaskRow, error) {
 	var (
-		task       AITaskRow
-		lastResult sql.NullString
-		lastCommit sql.NullString
-		score      sql.NullInt64
-		createdBy  sql.NullInt64
-		started    sql.NullInt64
-		finished   sql.NullInt64
-		archived   sql.NullInt64
+		task        AITaskRow
+		lastResult  sql.NullString
+		lastCommit  sql.NullString
+		score       sql.NullInt64
+		executorID  sql.NullInt64
+		currentExec sql.NullInt64
+		sessionID   sql.NullString
+		sessionExec sql.NullInt64
+		createdBy   sql.NullInt64
+		started     sql.NullInt64
+		finished    sql.NullInt64
+		archived    sql.NullInt64
 	)
 	if err := row.Scan(
 		&task.ID, &task.ProjectID, &task.Title, &task.Content, &task.Status, &task.Priority,
 		&task.TokenHash, &task.TokenEnc, &task.TokenPrefix, &task.TokenRotated,
-		&lastResult, &lastCommit, &score, &task.RunCount, &createdBy,
-		&task.CreatedAt, &task.UpdatedAt, &started, &finished, &archived,
+		&lastResult, &lastCommit, &score, &task.RunCount,
+		&executorID, &task.ExecutorGroup, &currentExec, &sessionID,
+		&sessionExec, &task.ExecutorAttempts,
+		&createdBy, &task.CreatedAt, &task.UpdatedAt, &started, &finished, &archived,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -288,6 +311,18 @@ func scanAITask(row interface{ Scan(...any) error }) (*AITaskRow, error) {
 	if score.Valid {
 		value := int(score.Int64)
 		task.Score = &value
+	}
+	if executorID.Valid {
+		task.ExecutorID = &executorID.Int64
+	}
+	if currentExec.Valid {
+		task.CurrentExecutionID = &currentExec.Int64
+	}
+	if sessionID.Valid {
+		task.SessionID = &sessionID.String
+	}
+	if sessionExec.Valid {
+		task.SessionExecutorID = &sessionExec.Int64
 	}
 	if createdBy.Valid {
 		task.CreatedBy = &createdBy.Int64
@@ -307,26 +342,33 @@ func scanAITask(row interface{ Scan(...any) error }) (*AITaskRow, error) {
 // NewAITask is the create payload for a task. The caller generates and
 // encrypts the token before calling.
 type NewAITask struct {
-	ProjectID    int64
-	Title        string
-	Content      string
-	Priority     int
-	TokenHash    string
-	TokenEnc     string
-	TokenPrefix  string
-	TokenRotated int64
-	CreatedBy    *int64
+	ProjectID     int64
+	Title         string
+	Content       string
+	Priority      int
+	ExecutorID    *int64
+	ExecutorGroup string
+	TokenHash     string
+	TokenEnc      string
+	TokenPrefix   string
+	TokenRotated  int64
+	CreatedBy     *int64
 }
 
 // CreateAITask inserts a task in the initial state.
 func CreateAITask(input NewAITask) (*AITaskRow, error) {
 	now := time.Now().UnixMilli()
+	if input.ExecutorGroup == "" {
+		input.ExecutorGroup = "default"
+	}
 	result, err := Get().Exec(
 		`INSERT INTO ai_tasks
-		 (project_id, title, content, status, priority, token_hash, token_enc, token_prefix,
-		  token_rotated_at, run_count, created_by, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
+		 (project_id, title, content, status, priority, executor_id, executor_group,
+		  token_hash, token_enc, token_prefix, token_rotated_at, run_count,
+		  created_by, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
 		input.ProjectID, input.Title, input.Content, AITaskStatusInit, input.Priority,
+		nullInt64(input.ExecutorID), input.ExecutorGroup,
 		input.TokenHash, input.TokenEnc, input.TokenPrefix, input.TokenRotated,
 		nullInt64(input.CreatedBy), now, now,
 	)
@@ -342,11 +384,13 @@ func CreateAITask(input NewAITask) (*AITaskRow, error) {
 
 // AITaskFilter restricts a task list.
 type AITaskFilter struct {
-	ProjectID int64
-	Status    *int
-	Query     string
-	Limit     int
-	Offset    int
+	ProjectID     int64
+	Status        *int
+	Query         string
+	ExecutorGroup string
+	ExecutorID    *int64
+	Limit         int
+	Offset        int
 }
 
 // ListAITasks returns matching tasks and the total count before pagination.
@@ -365,6 +409,14 @@ func ListAITasks(filter AITaskFilter) ([]AITaskRow, int, error) {
 		where = append(where, "(title LIKE ? OR content LIKE ?)")
 		like := "%" + query + "%"
 		args = append(args, like, like)
+	}
+	if group := strings.TrimSpace(filter.ExecutorGroup); group != "" {
+		where = append(where, "executor_group = ?")
+		args = append(args, group)
+	}
+	if filter.ExecutorID != nil {
+		where = append(where, "executor_id = ?")
+		args = append(args, *filter.ExecutorID)
 	}
 	condition := strings.Join(where, " AND ")
 
@@ -418,10 +470,13 @@ func GetAITaskByTokenHash(hash string) (*AITaskRow, error) {
 // AITaskPatch is the partial update accepted by the admin API. Status changes
 // are recorded as a run by UpdateAITask.
 type AITaskPatch struct {
-	Title    *string
-	Content  *string
-	Priority *int
-	Status   *int
+	Title         *string
+	Content       *string
+	Priority      *int
+	Status        *int
+	ExecutorID    *int64
+	ExecutorIDSet bool
+	ExecutorGroup *string
 }
 
 // UpdateAITask applies fields and an optional status change atomically.
@@ -447,6 +502,14 @@ func UpdateAITask(id int64, patch AITaskPatch) (*AITaskRow, error) {
 			setParts = append(setParts, "priority = ?")
 			args = append(args, *patch.Priority)
 		}
+		if patch.ExecutorIDSet {
+			setParts = append(setParts, "executor_id = ?")
+			args = append(args, nullInt64(patch.ExecutorID))
+		}
+		if patch.ExecutorGroup != nil {
+			setParts = append(setParts, "executor_group = ?")
+			args = append(args, *patch.ExecutorGroup)
+		}
 		if len(setParts) > 0 {
 			setParts = append(setParts, "updated_at = ?")
 			args = append(args, now, id)
@@ -462,6 +525,12 @@ func UpdateAITask(id int64, patch AITaskPatch) (*AITaskRow, error) {
 			}
 			if patch.Priority != nil {
 				task.Priority = *patch.Priority
+			}
+			if patch.ExecutorIDSet {
+				task.ExecutorID = patch.ExecutorID
+			}
+			if patch.ExecutorGroup != nil {
+				task.ExecutorGroup = *patch.ExecutorGroup
 			}
 		}
 		if patch.Status != nil {
@@ -637,6 +706,9 @@ func appendRunTx(tx *sql.Tx, task *AITaskRow, input AITaskRunInput, now int64) (
 	if task.Status == AITaskStatusDiscarded && input.Source != "admin" {
 		return nil, false, ErrAITaskDiscarded
 	}
+	if task.Status == AITaskStatusFailed && input.Source == "ai" {
+		return nil, false, ErrAITaskFailed
+	}
 	if err := ValidateAITaskTransition(task.Status, after, input.Source); err != nil {
 		return nil, false, err
 	}
@@ -685,8 +757,16 @@ func appendRunTx(tx *sql.Tx, task *AITaskRow, input AITaskRunInput, now int64) (
 			setParts = append(setParts, "started_at = COALESCE(started_at, ?)", "finished_at = NULL", "archived_at = NULL")
 			args = append(args, now)
 		case AITaskStatusFinished:
-			setParts = append(setParts, "started_at = COALESCE(started_at, ?)", "finished_at = ?", "archived_at = NULL")
+			setParts = append(setParts, "started_at = COALESCE(started_at, ?)", "finished_at = ?", "archived_at = NULL",
+				"current_execution_id = NULL")
 			args = append(args, now, now)
+		case AITaskStatusFailed:
+			setParts = append(setParts, "started_at = COALESCE(started_at, ?)", "finished_at = ?", "archived_at = NULL",
+				"current_execution_id = NULL")
+			args = append(args, now, now)
+		case AITaskStatusInit:
+			setParts = append(setParts, "started_at = NULL", "finished_at = NULL", "archived_at = NULL",
+				"current_execution_id = NULL", "executor_attempts = 0")
 		case AITaskStatusDiscarded:
 			setParts = append(setParts, "archived_at = ?")
 			args = append(args, now)
@@ -744,7 +824,7 @@ func GetAITaskRun(id int64) (*AITaskRunRow, error) {
 // ValidateAITaskTransition enforces the status machine. source is "ai",
 // "admin" or "verifier".
 func ValidateAITaskTransition(from, to int, source string) error {
-	if from < AITaskStatusInit || from > AITaskStatusDiscarded || to < AITaskStatusInit || to > AITaskStatusDiscarded {
+	if from < AITaskStatusInit || from > AITaskStatusFailed || to < AITaskStatusInit || to > AITaskStatusFailed {
 		return ErrInvalidAITaskStatus
 	}
 	if from == to {
@@ -755,8 +835,23 @@ func ValidateAITaskTransition(from, to int, source string) error {
 		if from == AITaskStatusDiscarded {
 			return ErrAITaskDiscarded
 		}
+		if from == AITaskStatusFailed {
+			return ErrAITaskFailed
+		}
 		if (from == AITaskStatusInit || from == AITaskStatusRunning) &&
 			(to == AITaskStatusRunning || to == AITaskStatusFinished) {
+			return nil
+		}
+	case "executor":
+		if from == AITaskStatusDiscarded {
+			return ErrAITaskDiscarded
+		}
+		if (from == AITaskStatusInit && to == AITaskStatusRunning) ||
+			(from == AITaskStatusRunning && (to == AITaskStatusFinished || to == AITaskStatusFailed || to == AITaskStatusInit)) {
+			return nil
+		}
+	case "system":
+		if from == AITaskStatusRunning && (to == AITaskStatusFailed || to == AITaskStatusInit) {
 			return nil
 		}
 	case "admin":
@@ -771,6 +866,13 @@ func ValidateAITaskTransition(from, to int, source string) error {
 		}
 		if (from == AITaskStatusInit || from == AITaskStatusRunning) &&
 			(to == AITaskStatusRunning || to == AITaskStatusFinished) {
+			return nil
+		}
+		if (from == AITaskStatusFinished || from == AITaskStatusRunning || from == AITaskStatusFailed) &&
+			to == AITaskStatusInit {
+			return nil
+		}
+		if from == AITaskStatusRunning && to == AITaskStatusFailed {
 			return nil
 		}
 	}

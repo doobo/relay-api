@@ -1,0 +1,21 @@
+{
+  "server_url": "https://relay.example.com",
+  "enrollment_token_file": "/etc/relay-executor/enroll.token",
+  "state_file": "/var/lib/relay-executor/state.json",
+  "name": "build-01",
+  "group": "default",
+  "adapter": "opencode",
+  "model": "relay_proxy/deepseek-v4.1-flash-new",
+  "transport": "h2",
+  "poll_interval": "5s",
+  "max_concurrency": 1,
+  "workdir_root": "/srv/repos",
+  "heartbeat_interval": "30s",
+  "task_timeout": "1h",
+  "opencode": {
+    "bin": "opencode",
+    "agent": "build",
+    "auto": true,
+    "standalone": false
+  }
+}

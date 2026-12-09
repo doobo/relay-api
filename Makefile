@@ -3,6 +3,7 @@
 # 前端通过 go:embed 内嵌，修改 web/ 后重新 make build 即可，无需额外构建步骤。
 
 BINARY   ?= relay-api
+EXECUTOR ?= relay-executor
 PKG      := .
 GO       ?= go
 DIST     ?= dist
@@ -19,7 +20,7 @@ ENV ?=
 
 .DEFAULT_GOAL := build
 
-.PHONY: all build run test test-v race cover vet fmt fmt-check tidy licenses clean distclean release clean-dist help
+.PHONY: all build build-executor run test test-v race cover vet fmt fmt-check tidy licenses clean distclean release release-executor clean-dist help
 
 ## all: 编译并运行测试（提交前请用这个）
 all: build test
@@ -27,6 +28,10 @@ all: build test
 ## build: 编译静态二进制到 ./$(BINARY)
 build:
 	$(GO) build $(BUILD_FLAGS) -o $(BINARY) $(PKG)
+
+## build-executor: 单独编译执行器到 ./$(EXECUTOR)
+build-executor:
+	$(GO) build $(BUILD_FLAGS) -o $(EXECUTOR) ./cmd/relay-executor
 
 ## run: 本地启动服务。用法：make run [ENV="PORT=8080 LOG_LEVEL=debug"]
 run:
@@ -112,6 +117,19 @@ licenses:
 	} > "$$out"
 	@cp LICENSE $(DIST)/LICENSE
 	@echo "已生成 $(DIST)/THIRD_PARTY_LICENSES 与 $(DIST)/LICENSE"
+
+## release-executor: 交叉编译执行器到 $(DIST)/（独立包）
+release-executor:
+	@mkdir -p $(DIST)
+	@for platform in $(PLATFORMS); do \
+		os=$${platform%/*}; arch=$${platform#*/}; \
+		ext=""; if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
+		name="$(EXECUTOR)-$(VERSION)-$$os-$$arch"; \
+		echo "==> executor $$os/$$arch"; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build $(BUILD_FLAGS) -o $(DIST)/$$name$$ext ./cmd/relay-executor || exit 1; \
+		tar -C $(DIST) -czf $(DIST)/$$name.tar.gz "$$name$$ext" || exit 1; \
+		rm -f $(DIST)/$$name$$ext; \
+	done
 
 ## release: 交叉编译各平台发布包到 $(DIST)/，并生成 SHA256SUMS
 release:

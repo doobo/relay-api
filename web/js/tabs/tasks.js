@@ -18,17 +18,20 @@ import {
 } from "../core/dom.js";
 import { fmtTime } from "../core/format.js";
 import { clearNotice, notifyError, notifyInfo } from "../core/notice.js";
+import { loadExecutors } from "./executors.js";
 
 const STATUS = {
   0: { label: "init", className: "status-0" },
   1: { label: "running", className: "status-1" },
   2: { label: "finished", className: "status-2" },
   3: { label: "discarded", className: "status-3" },
+  4: { label: "failed", className: "status-4" },
 };
 
 const state = {
   projects: [],
   tasks: [],
+  executors: [],
   currentProject: null,
   detail: null,
 };
@@ -45,6 +48,31 @@ function plainButton(text, onClick, className = "small") {
   button.className = className;
   button.onclick = onClick;
   return button;
+}
+
+function fillTaskExecutorSelect(selected = "") {
+  const select = el("aiTaskExecutorSelect");
+  select.innerHTML = "";
+  const any = document.createElement("option");
+  any.value = "";
+  any.textContent = "Any online executor in group";
+  select.appendChild(any);
+  for (const executor of state.executors) {
+    const option = document.createElement("option");
+    option.value = String(executor.id);
+    option.textContent = `${executor.name} (${executor.group_name}, ${executor.status})`;
+    option.dataset.group = executor.group_name;
+    select.appendChild(option);
+  }
+  if (selected) select.value = String(selected);
+}
+
+function syncExecutorGroupFromSelect() {
+  const select = el("aiTaskExecutorSelect");
+  const selected = select.selectedOptions[0];
+  if (selected?.dataset.group) {
+    el("aiTaskForm").elements.executorGroup.value = selected.dataset.group;
+  }
 }
 
 function fillTaskProjectSelect(selected = "", includeDisabled = false) {
@@ -85,6 +113,7 @@ export async function loadTasks() {
   try {
     const data = await api("/admin/ai-projects");
     state.projects = data.data;
+    state.executors = await loadExecutors();
     fillTable(
       "aiProjectsTable",
       state.projects.map((project) => [
@@ -242,6 +271,10 @@ async function loadProjectTasks() {
         task.prefix,
         task.title,
         statusBadge(task.status),
+        task.executor_group || "default",
+        task.executor_id
+          ? (state.executors.find((executor) => executor.id === task.executor_id)?.name || `#${task.executor_id}`)
+          : "-",
         task.score === null ? "-" : String(task.score),
         String(task.run_count),
         fmtTime(task.updated_at),
@@ -280,7 +313,9 @@ function openTaskDialog(mode, task) {
 
   const preferred = task?.project_id ?? state.currentProject?.id ?? state.projects.find((project) => project.enabled)?.id ?? "";
   fillTaskProjectSelect(preferred, mode === "edit");
+  fillTaskExecutorSelect(task?.executor_id ?? "");
   form.elements.projectId.disabled = mode === "edit";
+  form.elements.executorGroup.value = task?.executor_group || "default";
   if (mode === "edit" && task) {
     form.elements.title.value = task.title;
     form.elements.content.value = task.content;
@@ -299,6 +334,8 @@ async function submitTask(event) {
     title: form.elements.title.value.trim(),
     content: form.elements.content.value.trim(),
     priority: Number(form.elements.priority.value) || 100,
+    executorGroup: form.elements.executorGroup.value.trim() || "default",
+    executorId: form.elements.executorId.value ? Number(form.elements.executorId.value) : null,
   };
   if (mode !== "edit") {
     body.projectId = Number(form.elements.projectId.value);
@@ -331,12 +368,13 @@ async function submitTask(event) {
 
 async function openTaskDetail(id) {
   try {
-    const [task, runs] = await Promise.all([
+    const [task, runs, executions] = await Promise.all([
       api(`/admin/ai-tasks/${id}`),
       api(`/admin/ai-tasks/${id}/runs?limit=100`),
+      api(`/admin/ai-tasks/${id}/executions?limit=50`),
     ]);
     state.detail = task;
-    renderTaskDetail(task, runs.data);
+    renderTaskDetail(task, runs.data, executions.data);
     el("aiTaskPromptPreview").value = "";
     const form = el("aiTaskCommentForm");
     form.reset();
@@ -348,17 +386,72 @@ async function openTaskDetail(id) {
   }
 }
 
-function renderTaskDetail(task, runs) {
+function renderTaskDetail(task, runs, executions = []) {
   el("aiTaskDetailTitle").textContent = `${task.prefix} ${task.title}`;
   el("aiTaskDetailPrefix").textContent = task.prefix;
   el("aiTaskDetailProject").textContent = task.project_code;
   el("aiTaskDetailStatus").replaceChildren(statusBadge(task.status));
+  el("aiTaskDetailGroup").textContent = task.executor_group || "default";
+  el("aiTaskDetailExecutor").textContent = task.executor_id
+    ? (state.executors.find((executor) => executor.id === task.executor_id)?.name || `#${task.executor_id}`)
+    : "any";
+  el("aiTaskDetailSession").textContent = task.session_id || "-";
   el("aiTaskDetailScore").textContent = task.score === null ? "-" : String(task.score);
   el("aiTaskDetailToken").textContent = `${task.token_prefix}...`;
   el("aiTaskDetailUpdated").textContent = fmtTime(task.updated_at);
   el("aiTaskDetailContent").textContent = task.content;
   el("aiTaskDetailResult").textContent = task.last_result || "(no result yet)";
   renderRuns(runs);
+  renderExecutions(executions);
+}
+
+function renderExecutions(executions) {
+  const host = el("aiTaskExecutions");
+  host.replaceChildren();
+  if (!executions || executions.length === 0) {
+    const empty = document.createElement("p");
+    empty.className = "hint";
+    empty.textContent = "No execution attempts yet.";
+    host.appendChild(empty);
+    return;
+  }
+  for (const execution of executions) {
+    const item = document.createElement("div");
+    item.className = "run-item";
+    const head = document.createElement("div");
+    head.className = "run-item-head";
+    const kind = document.createElement("strong");
+    kind.textContent = `#${execution.id} ${execution.status}`;
+    const meta = document.createElement("span");
+    meta.textContent = `${execution.executor_name || "-"} · exit ${execution.exit_code ?? "-"}`;
+    const time = document.createElement("span");
+    time.textContent = fmtTime(execution.started_at);
+    head.append(kind, meta, time);
+    item.appendChild(head);
+    if (execution.session_id) {
+      const session = document.createElement("p");
+      session.className = "hint";
+      session.textContent = `session: ${execution.session_id}`;
+      item.appendChild(session);
+    }
+    if (execution.error) {
+      const error = document.createElement("p");
+      error.className = "run-comment";
+      error.textContent = `error: ${execution.error}`;
+      item.appendChild(error);
+    }
+    if (execution.output_tail) {
+      const label = document.createElement("p");
+      label.className = "hint";
+      label.textContent = "raw output (tail):";
+      item.appendChild(label);
+      const pre = document.createElement("pre");
+      pre.className = "code-block";
+      pre.textContent = execution.output_tail;
+      item.appendChild(pre);
+    }
+    host.appendChild(item);
+  }
 }
 
 function renderRuns(runs) {
@@ -452,8 +545,11 @@ async function submitComment(event) {
       body: JSON.stringify(body),
     });
     state.detail = data.task;
-    const runs = await api(`/admin/ai-tasks/${state.detail.id}/runs?limit=100`);
-    renderTaskDetail(state.detail, runs.data);
+    const [runs, executions] = await Promise.all([
+      api(`/admin/ai-tasks/${state.detail.id}/runs?limit=100`),
+      api(`/admin/ai-tasks/${state.detail.id}/executions?limit=50`),
+    ]);
+    renderTaskDetail(state.detail, runs.data, executions.data);
     form.reset();
     await loadProjectTasks();
     await loadTasks();
@@ -461,6 +557,45 @@ async function submitComment(event) {
   } catch (e) {
     notifyError(e.message, { form });
   }
+}
+
+async function requeueTask() {
+  if (!state.detail) return;
+  try {
+    const data = await api(`/admin/ai-tasks/${state.detail.id}/requeue`, { method: "POST" });
+    state.detail = data;
+    const [runs, executions] = await Promise.all([
+      api(`/admin/ai-tasks/${data.id}/runs?limit=100`),
+      api(`/admin/ai-tasks/${data.id}/executions?limit=50`),
+    ]);
+    renderTaskDetail(data, runs.data, executions.data);
+    await loadProjectTasks();
+    await loadTasks();
+    notifyInfo("Task requeued");
+  } catch (e) {
+    notifyError(e.message);
+  }
+}
+
+async function cancelExecution() {
+  if (!state.detail) return;
+  await askConfirm({
+    title: `Cancel execution for ${state.detail.prefix}?`,
+    message: "The running execution is marked cancelled and the task enters failed. Requeue it to run again.",
+    confirmLabel: "Cancel execution",
+    action: async () => {
+      const data = await api(`/admin/ai-tasks/${state.detail.id}/cancel-execution`, { method: "POST" });
+      state.detail = data;
+      const [runs, executions] = await Promise.all([
+        api(`/admin/ai-tasks/${data.id}/runs?limit=100`),
+        api(`/admin/ai-tasks/${data.id}/executions?limit=50`),
+      ]);
+      renderTaskDetail(data, runs.data, executions.data);
+      await loadProjectTasks();
+      await loadTasks();
+      notifyInfo("Execution cancelled");
+    },
+  });
 }
 
 async function resetTaskToken() {
@@ -473,8 +608,11 @@ async function resetTaskToken() {
     action: async () => {
       const data = await api(`/admin/ai-tasks/${taskId}/token/reset`, { method: "POST" });
       state.detail = data.task;
-      const runs = await api(`/admin/ai-tasks/${taskId}/runs?limit=100`);
-      renderTaskDetail(state.detail, runs.data);
+      const [runs, executions] = await Promise.all([
+        api(`/admin/ai-tasks/${taskId}/runs?limit=100`),
+        api(`/admin/ai-tasks/${taskId}/executions?limit=50`),
+      ]);
+      renderTaskDetail(state.detail, runs.data, executions.data);
       if (data.prompt) el("aiTaskPromptPreview").value = data.prompt;
       await loadProjectTasks();
       await loadTasks();
@@ -529,5 +667,8 @@ export function initTasks() {
   el("aiTaskResetToken").onclick = () => {
     resetTaskToken().catch((e) => notifyError(e.message));
   };
+  el("aiTaskRequeue").onclick = () => requeueTask();
+  el("aiTaskCancelExecution").onclick = () => cancelExecution();
+  el("aiTaskExecutorSelect").onchange = syncExecutorGroupFromSelect;
   el("aiTaskCommentForm").onsubmit = submitComment;
 }

@@ -19,6 +19,7 @@ import (
 
 	"relay-api/internal/config"
 	"relay-api/internal/db"
+	"relay-api/internal/executorhub"
 	"relay-api/internal/httperr"
 	"relay-api/internal/ipacl"
 	"relay-api/internal/logging"
@@ -100,6 +101,18 @@ func main() {
 	// and /open request.
 	db.SetAPIConfigSecretBox(secrets)
 
+	if _, err := db.EnsureExecutorEnrollmentToken(secrets); err != nil {
+		fatal("initialize executor enrollment token", "error", err)
+	}
+	if count, err := db.ResetStaleExecutions(); err != nil {
+		slog.Warn("reset stale executor executions", "error", err)
+	} else if count > 0 {
+		slog.Warn("reset stale executor executions", "count", count)
+	}
+	executorHub := executorhub.New()
+	stopExecutorSweeper := db.StartExecutorLeaseSweeper(func(int) { executorHub.NotifyAll() })
+	defer stopExecutorSweeper()
+
 	limiter := middleware.NewRateLimiter()
 	challenges := util.NewChallengeStore()
 	authMiddleware := middleware.NewAdminAuthMiddleware(cfg.AdminToken)
@@ -108,7 +121,10 @@ func main() {
 	// admin-only via RequireAdminRole.
 	resourcesMux := http.NewServeMux()
 	routes.NewAdminResources(secrets, cfg.LogRetentionDays).Register(resourcesMux)
-	routes.NewAITaskAdmin(secrets, cfg).Register(resourcesMux)
+	aiTaskAdmin := routes.NewAITaskAdmin(secrets, cfg)
+	aiTaskAdmin.SetExecutorHub(executorHub)
+	aiTaskAdmin.Register(resourcesMux)
+	routes.NewAIExecutorAdmin(secrets, cfg, executorHub).Register(resourcesMux)
 	routes.NewSettingsRoutes(ipAccess).Register(resourcesMux)
 	resourcesMux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { httperr.NotFound(w) })
 
@@ -152,11 +168,20 @@ func main() {
 	aiTaskMux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { httperr.NotFound(w) })
 	aiTaskHandler := middleware.AITaskTokenAuth(limiter, cfg.AITaskTokenRateLimit)(aiTaskMux)
 
+	executorAPI := routes.NewAIExecutorAPI(cfg, secrets, executorHub, limiter)
+	executorMux := http.NewServeMux()
+	executorAPI.Register(executorMux)
+	executorMux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { httperr.NotFound(w) })
+	executorRoot := http.NewServeMux()
+	executorRoot.HandleFunc("/api/ai/executors/register", executorAPI.RegisterExecutor)
+	executorRoot.Handle("/api/ai/executors/", middleware.ExecutorTokenAuth(limiter, cfg.AIExecutorTokenRateLimit)(executorMux))
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", handleHealth)
 	mux.Handle("/v1/", v1Handler)
 	mux.Handle("/open/", openHandler)
 	mux.Handle("/free/", freeMux)
+	mux.Handle("/api/ai/executors/", executorRoot)
 	mux.Handle("/api/ai/", aiTaskHandler)
 	// The admin subtree authenticates every path except login/challenge.
 	mux.Handle("/admin/", authMiddleware.Handler(adminMux))

@@ -2,8 +2,11 @@ package db
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
+	"regexp"
+	"strings"
 )
 
 // schema is the full baseline, transcribed from the reference gateway's
@@ -203,7 +206,7 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
   project_id INTEGER NOT NULL,
   title TEXT NOT NULL,
   content TEXT NOT NULL,
-  status INTEGER NOT NULL DEFAULT 0 CHECK(status IN (0, 1, 2, 3)),
+  status INTEGER NOT NULL DEFAULT 0 CHECK(status IN (0, 1, 2, 3, 4)),
   priority INTEGER NOT NULL DEFAULT 100,
   token_hash TEXT NOT NULL UNIQUE,
   token_enc TEXT NOT NULL,
@@ -213,6 +216,12 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
   last_comment TEXT,
   score INTEGER,
   run_count INTEGER NOT NULL DEFAULT 0,
+  executor_id INTEGER,
+  executor_group TEXT NOT NULL DEFAULT 'default',
+  current_execution_id INTEGER,
+  session_id TEXT,
+  session_executor_id INTEGER,
+  executor_attempts INTEGER NOT NULL DEFAULT 0,
   created_by INTEGER,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -248,12 +257,96 @@ CREATE INDEX IF NOT EXISTS idx_ai_task_runs_task
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_task_runs_idem
   ON ai_task_runs(task_id, idempotency_key)
   WHERE idempotency_key IS NOT NULL;
+
+/* ------------------------------------------------------------ AI executors
+   Executors are independent agents that claim tasks over HTTP/2 SSE, WebSocket
+   or polling. group_name is a startup-only label; changing it requires an
+   executor restart. */
+CREATE TABLE IF NOT EXISTS ai_executors (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE,
+  group_name TEXT NOT NULL DEFAULT 'default',
+  adapter TEXT NOT NULL DEFAULT 'opencode',
+  model TEXT,
+  transport TEXT NOT NULL DEFAULT 'h2',
+  poll_interval_ms INTEGER NOT NULL DEFAULT 5000,
+  max_concurrency INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  instance_id TEXT,
+  registered_via TEXT NOT NULL DEFAULT 'admin',
+  token_hash TEXT NOT NULL UNIQUE,
+  token_enc TEXT NOT NULL,
+  token_prefix TEXT NOT NULL,
+  token_rotated_at INTEGER NOT NULL,
+  hostname TEXT,
+  version TEXT,
+  labels TEXT,
+  last_seen_at INTEGER,
+  last_error TEXT,
+  created_by INTEGER,
+  registered_at INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_executors_instance
+  ON ai_executors(instance_id) WHERE instance_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_ai_executors_group
+  ON ai_executors(group_name, enabled, last_seen_at);
+CREATE INDEX IF NOT EXISTS idx_ai_executors_enabled
+  ON ai_executors(enabled, last_seen_at);
+
+CREATE TABLE IF NOT EXISTS ai_task_executions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id INTEGER NOT NULL,
+  executor_id INTEGER,
+  executor_name TEXT,
+  claim_token_hash TEXT NOT NULL,
+  adapter TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'running'
+    CHECK(status IN ('running','succeeded','failed','lost','cancelled')),
+  session_id TEXT,
+  exit_code INTEGER,
+  duration_ms INTEGER,
+  output_tail TEXT,
+  error TEXT,
+  lease_expires_at INTEGER,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  created_at INTEGER NOT NULL,
+  FOREIGN KEY(task_id) REFERENCES ai_tasks(id),
+  FOREIGN KEY(executor_id) REFERENCES ai_executors(id) ON DELETE SET NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_task_exec_one_running
+  ON ai_task_executions(task_id) WHERE status = 'running';
+CREATE INDEX IF NOT EXISTS idx_ai_task_exec_executor
+  ON ai_task_executions(executor_id, status, lease_expires_at);
+CREATE INDEX IF NOT EXISTS idx_ai_task_exec_lease
+  ON ai_task_executions(status, lease_expires_at);
+
+CREATE TABLE IF NOT EXISTS ai_executor_settings (
+  id INTEGER PRIMARY KEY CHECK(id = 1),
+  enroll_token_hash TEXT NOT NULL,
+  enroll_token_enc TEXT NOT NULL,
+  enroll_token_prefix TEXT NOT NULL,
+  enroll_expires_at INTEGER NOT NULL DEFAULT 0,
+  enroll_updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_claim
+  ON ai_tasks(status, executor_group, executor_id, priority, created_at);
 `
 
 // Migrate creates the schema and applies the incremental column additions that
 // existing databases from the reference gateway need. SQLite has no
 // ADD COLUMN IF NOT EXISTS, so ensureColumn checks PRAGMA table_info first.
 func Migrate(db *sql.DB) error {
+	// SQLite cannot alter a CHECK constraint in place. Rebuild ai_tasks once
+	// when upgrading a database that still only allows status 0..3.
+	if err := rebuildAITasksStatusCheck(db); err != nil {
+		return err
+	}
 	if err := Transaction(func(tx *sql.Tx) error {
 		if _, err := tx.Exec(schema); err != nil {
 			return fmt.Errorf("create schema: %w", err)
@@ -321,6 +414,25 @@ func Migrate(db *sql.DB) error {
 		if err := ensureColumn(tx, "admin_users", "role", "TEXT NOT NULL DEFAULT 'admin'"); err != nil {
 			return err
 		}
+		// AI executor fields added on top of the original AI task platform.
+		for column, definition := range map[string]string{
+			"executor_id":          "INTEGER",
+			"executor_group":       "TEXT NOT NULL DEFAULT 'default'",
+			"current_execution_id": "INTEGER",
+			"session_id":           "TEXT",
+			"session_executor_id":  "INTEGER",
+			"executor_attempts":    "INTEGER NOT NULL DEFAULT 0",
+		} {
+			if err := ensureColumn(tx, "ai_tasks", column, definition); err != nil {
+				return err
+			}
+		}
+		if err := ensureColumn(tx, "ai_executor_settings", "enroll_expires_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "ai_executors", "model", "TEXT"); err != nil {
+			return err
+		}
 		// Added with the bounded /free defaults.
 		return backfillTunnelDefaults(tx)
 	}); err != nil {
@@ -342,7 +454,164 @@ func Migrate(db *sql.DB) error {
 	return nil
 }
 
-// tunnelDefaultsVersion is the PRAGMA user_version marker for the one-time
+// aiTasksTableSQL is the current ai_tasks definition, reused by the status-4
+// rebuild so the copy target has every column added since the original schema.
+const aiTasksTableSQL = `
+CREATE TABLE ai_tasks_new (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  project_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL,
+  status INTEGER NOT NULL DEFAULT 0 CHECK(status IN (0, 1, 2, 3, 4)),
+  priority INTEGER NOT NULL DEFAULT 100,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_enc TEXT NOT NULL,
+  token_prefix TEXT NOT NULL,
+  token_rotated_at INTEGER NOT NULL,
+  last_result TEXT,
+  last_comment TEXT,
+  score INTEGER,
+  run_count INTEGER NOT NULL DEFAULT 0,
+  executor_id INTEGER,
+  executor_group TEXT NOT NULL DEFAULT 'default',
+  current_execution_id INTEGER,
+  session_id TEXT,
+  session_executor_id INTEGER,
+  executor_attempts INTEGER NOT NULL DEFAULT 0,
+  created_by INTEGER,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  started_at INTEGER,
+  finished_at INTEGER,
+  archived_at INTEGER,
+  FOREIGN KEY(project_id) REFERENCES ai_projects(id)
+)`
+
+var oldAITaskStatusCheck = regexp.MustCompile(`(?is)status\s+IN\s*\(\s*0\s*,\s*1\s*,\s*2\s*,\s*3\s*\)`)
+
+// rebuildAITasksStatusCheck upgrades the original CHECK(status IN (0,1,2,3))
+// constraint. It must run outside Migrate's transaction because SQLite ignores
+// PRAGMA foreign_keys changes inside one.
+func rebuildAITasksStatusCheck(db *sql.DB) error {
+	var tableSQL string
+	err := db.QueryRow(`SELECT sql FROM sqlite_master WHERE type='table' AND name='ai_tasks'`).Scan(&tableSQL)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("inspect ai_tasks schema: %w", err)
+	}
+	if !oldAITaskStatusCheck.MatchString(tableSQL) {
+		return nil
+	}
+
+	rows, err := db.Query(`PRAGMA table_info(ai_tasks)`)
+	if err != nil {
+		return fmt.Errorf("inspect ai_tasks columns: %w", err)
+	}
+	present := map[string]bool{}
+	for rows.Next() {
+		var (
+			cid, notNull, pk int
+			name, typ        string
+			dflt             sql.NullString
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("scan ai_tasks columns: %w", err)
+		}
+		present[name] = true
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+
+	targetColumns := []string{
+		"id", "project_id", "title", "content", "status", "priority",
+		"token_hash", "token_enc", "token_prefix", "token_rotated_at",
+		"last_result", "last_comment", "score", "run_count", "executor_id",
+		"executor_group", "current_execution_id", "session_id",
+		"session_executor_id", "executor_attempts", "created_by",
+		"created_at", "updated_at", "started_at", "finished_at", "archived_at",
+	}
+	copyColumns := make([]string, 0, len(targetColumns))
+	for _, column := range targetColumns {
+		if present[column] {
+			copyColumns = append(copyColumns, column)
+		}
+	}
+	if len(copyColumns) == 0 {
+		return errors.New("ai_tasks rebuild: no columns to copy")
+	}
+
+	if _, err := db.Exec(`PRAGMA foreign_keys=OFF`); err != nil {
+		return fmt.Errorf("disable foreign keys: %w", err)
+	}
+	defer func() { _, _ = db.Exec(`PRAGMA foreign_keys=ON`) }()
+
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tx.Rollback()
+		}
+	}()
+
+	if _, err := tx.Exec(`DROP TABLE IF EXISTS ai_tasks_new`); err != nil {
+		return fmt.Errorf("drop old rebuild table: %w", err)
+	}
+	if _, err := tx.Exec(aiTasksTableSQL); err != nil {
+		return fmt.Errorf("create ai_tasks_new: %w", err)
+	}
+	quoted := make([]string, len(copyColumns))
+	for i, column := range copyColumns {
+		quoted[i] = `"` + column + `"`
+	}
+	copySQL := fmt.Sprintf(
+		`INSERT INTO ai_tasks_new (%s) SELECT %s FROM ai_tasks`,
+		strings.Join(quoted, ", "), strings.Join(quoted, ", "),
+	)
+	if _, err := tx.Exec(copySQL); err != nil {
+		return fmt.Errorf("copy ai_tasks: %w", err)
+	}
+	if _, err := tx.Exec(`DROP TABLE ai_tasks`); err != nil {
+		return fmt.Errorf("drop old ai_tasks: %w", err)
+	}
+	if _, err := tx.Exec(`ALTER TABLE ai_tasks_new RENAME TO ai_tasks`); err != nil {
+		return fmt.Errorf("rename ai_tasks: %w", err)
+	}
+	for _, stmt := range []string{
+		`CREATE INDEX IF NOT EXISTS idx_ai_tasks_project_status ON ai_tasks(project_id, status, updated_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_ai_tasks_status_updated ON ai_tasks(status, updated_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_ai_tasks_claim ON ai_tasks(status, executor_group, executor_id, priority, created_at)`,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return fmt.Errorf("recreate ai_tasks index: %w", err)
+		}
+	}
+	checkRows, err := tx.Query(`PRAGMA foreign_key_check`)
+	if err != nil {
+		return fmt.Errorf("foreign_key_check: %w", err)
+	}
+	hasViolation := checkRows.Next()
+	_ = checkRows.Close()
+	if hasViolation {
+		return errors.New("ai_tasks rebuild: foreign key violation")
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	slog.Info("rebuilt ai_tasks for failed status")
+	return nil
+}
+
 // switch from "unlimited by default" to bounded /free tunnel limits. Keeping it
 // in user_version means a deliberate 0 (unlimited, set through the admin UI
 // after this migration) survives restarts instead of being overwritten.

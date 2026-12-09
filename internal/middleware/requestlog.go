@@ -1,9 +1,11 @@
 package middleware
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -161,6 +163,19 @@ func (s *statusRecorder) Flush() {
 	if flusher, ok := s.ResponseWriter.(http.Flusher); ok {
 		flusher.Flush()
 	}
+}
+
+// Hijack forwards protocol upgrades (WebSocket) to the underlying writer.
+func (s *statusRecorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	hijacker, ok := s.ResponseWriter.(http.Hijacker)
+	if !ok {
+		return nil, nil, http.ErrNotSupported
+	}
+	if !s.wrote {
+		s.status = http.StatusSwitchingProtocols
+		s.wrote = true
+	}
+	return hijacker.Hijack()
 }
 
 // ReadFrom forwards to the underlying writer so io.Copy can take its zero-copy

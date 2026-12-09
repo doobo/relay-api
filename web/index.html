@@ -107,6 +107,7 @@
     <button type="button" data-tab="keys">API Keys</button>
     <button type="button" data-tab="configs">API Configs</button>
     <button type="button" data-tab="tasks">AI Tasks</button>
+    <button type="button" data-tab="executors">Executors</button>
     <button type="button" data-tab="usage">Usage</button>
     <button type="button" data-tab="logs">Logs</button>
     <button type="button" data-tab="settings">Settings</button>
@@ -264,6 +265,26 @@
           </table>
         </div>
         <p class="hint">Open a project's details to view and dispatch its AI tasks.</p>
+      </div>
+    </section>
+
+    <!-- Executors: one token per executor, plus the auto-registration enrollment command. -->
+    <section id="tab-executors" class="tab">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>AI Executors</h2>
+          <div class="row-actions">
+            <button type="button" id="aiExecutorCreateBtn" class="secondary small admin-only">New executor token</button>
+            <button type="button" id="aiExecutorEnrollmentBtn" class="secondary small admin-only">Copy enrollment</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table id="aiExecutorsTable" data-mobile="cards">
+            <thead><tr><th>ID</th><th>Name</th><th>Group</th><th>Adapter</th><th>Model</th><th>Transport</th><th>Status</th><th>Current task</th><th>Last seen</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="hint">Each executor has its own token. Create several executor tokens to point multiple machines at different models/groups. Auto-registration uses the enrollment command; group changes require restarting the executor.</p>
       </div>
     </section>
 
@@ -803,6 +824,7 @@
           <option value="1">1 - running</option>
           <option value="2">2 - finished</option>
           <option value="3">3 - discarded</option>
+          <option value="4">4 - failed</option>
         </select>
         <input id="aiTaskSearch" placeholder="search title / content" aria-label="Search tasks" autocomplete="off">
         <button type="submit">Filter</button>
@@ -810,7 +832,7 @@
       </form>
       <div class="table-wrap">
         <table id="aiTasksTable" data-mobile="cards">
-          <thead><tr><th>Prefix</th><th>Title</th><th>Status</th><th>Score</th><th>Records</th><th>Updated</th><th></th></tr></thead>
+          <thead><tr><th>Prefix</th><th>Title</th><th>Status</th><th>Group</th><th>Executor</th><th>Score</th><th>Records</th><th>Updated</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -828,6 +850,10 @@
           <span>Project</span>
           <select name="projectId" id="aiTaskProjectSelect" required></select>
         </label>
+        <div class="field-grid">
+          <label class="field"><span>Executor group</span><input name="executorGroup" value="default" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,31}" placeholder="default"></label>
+          <label class="field"><span>Executor</span><select name="executorId" id="aiTaskExecutorSelect"><option value="">Any online executor in group</option></select></label>
+        </div>
         <label class="field"><span>Title</span><input name="title" required></label>
         <label class="field"><span>Content</span><textarea name="content" rows="10" required></textarea></label>
         <label class="field"><span>Priority (lower is first)</span><input name="priority" type="number" min="1" value="100"></label>
@@ -858,6 +884,9 @@
         <div><dt>Prefix</dt><dd id="aiTaskDetailPrefix">-</dd></div>
         <div><dt>Project</dt><dd id="aiTaskDetailProject">-</dd></div>
         <div><dt>Status</dt><dd id="aiTaskDetailStatus">-</dd></div>
+        <div><dt>Group</dt><dd id="aiTaskDetailGroup">-</dd></div>
+        <div><dt>Executor</dt><dd id="aiTaskDetailExecutor">-</dd></div>
+        <div><dt>Session</dt><dd id="aiTaskDetailSession">-</dd></div>
         <div><dt>Score</dt><dd id="aiTaskDetailScore">-</dd></div>
         <div><dt>Token</dt><dd id="aiTaskDetailToken">-</dd></div>
         <div><dt>Updated</dt><dd id="aiTaskDetailUpdated">-</dd></div>
@@ -875,6 +904,8 @@
       <textarea id="aiTaskPromptPreview" class="prompt-preview" rows="8" readonly placeholder="Choose a prompt to preview it here."></textarea>
       <h4>Records</h4>
       <div id="aiTaskRuns" class="run-list"></div>
+      <h4>Executions</h4>
+      <div id="aiTaskExecutions" class="run-list"></div>
       <form id="aiTaskCommentForm" class="form-inline task-comment-form">
         <textarea name="comment" rows="2" placeholder="comment / review"></textarea>
         <input name="score" type="number" min="0" max="100" placeholder="score 0-100">
@@ -884,14 +915,102 @@
           <option value="1">1 - running</option>
           <option value="2">2 - finished</option>
           <option value="3">3 - discarded</option>
+          <option value="4">4 - failed</option>
         </select>
         <button type="submit" class="admin-only">Add comment</button>
         <button type="button" id="aiTaskCopyComment" class="secondary">Copy with prefix</button>
       </form>
     </div>
     <div class="dialog-actions" id="aiTaskDetailActions">
+      <button type="button" id="aiTaskRequeue" class="secondary admin-only">Requeue</button>
+      <button type="button" id="aiTaskCancelExecution" class="danger admin-only">Cancel execution</button>
       <button type="button" id="aiTaskResetToken" class="secondary admin-only">Reset token</button>
     </div>
+  </dialog>
+
+  <!-- Executor enrollment/auth dialogs -->
+  <dialog id="aiEnrollmentDialog" class="dialog">
+    <div class="dialog-head"><h3>Executor enrollment</h3></div>
+    <div class="dialog-body">
+      <p class="hint">Copy the complete command and config to the executor host. Enrollment expires at the selected date (local end of day), or never.</p>
+      <label class="field"><span>Enrollment token</span><input id="aiEnrollmentToken" readonly></label>
+      <div class="field-grid">
+        <label class="field"><span>Model</span><input id="aiEnrollmentModel" placeholder="relay_proxy/deepseek-v4.1-flash-new"></label>
+        <label class="field"><span>Local config path</span><input id="aiEnrollmentPath" value="/etc/relay-executor/executor.json"></label>
+      </div>
+      <label class="field"><span>Expires</span><input id="aiEnrollmentExpires" type="date"></label>
+      <label class="field"><span>Complete command</span><textarea id="aiEnrollmentCommand" rows="2" readonly></textarea></label>
+      <label class="field"><span>executor.json</span><textarea id="aiEnrollmentConfig" rows="14" readonly></textarea></label>
+      <div class="row-actions">
+        <button type="button" id="aiEnrollmentCopyCommand" class="small">Copy command</button>
+        <button type="button" id="aiEnrollmentCopyConfig" class="small">Copy config</button>
+        <button type="button" id="aiEnrollmentSaveExpiry" class="secondary small">Save expiry</button>
+        <button type="button" id="aiEnrollmentRotate" class="danger small">Rotate token</button>
+      </div>
+    </div>
+    <div class="dialog-actions"><button type="button" id="aiEnrollmentClose" class="secondary">Close</button></div>
+  </dialog>
+
+  <dialog id="aiExecutorAuthDialog" class="dialog">
+    <div class="dialog-head"><h3 id="aiExecutorAuthTitle">Executor auth</h3></div>
+    <div class="dialog-body">
+      <label class="field"><span>Model</span><input id="aiExecutorAuthModel" placeholder="relay_proxy/deepseek-v4.1-flash-new"></label>
+      <label class="field"><span>Complete command</span><textarea id="aiExecutorAuthCommand" rows="2" readonly></textarea></label>
+      <label class="field"><span>executor.json</span><textarea id="aiExecutorAuthConfig" rows="14" readonly></textarea></label>
+      <div class="row-actions">
+        <button type="button" id="aiExecutorAuthCopyCommand" class="small">Copy command</button>
+        <button type="button" id="aiExecutorAuthCopyConfig" class="small">Copy config</button>
+      </div>
+    </div>
+    <div class="dialog-actions"><button type="button" id="aiExecutorAuthClose" class="secondary">Close</button></div>
+  </dialog>
+
+  <dialog id="aiExecutorCreateDialog" class="dialog">
+    <div class="dialog-head"><h3>New executor token</h3></div>
+    <form id="aiExecutorCreateForm" class="dialog-form">
+      <div class="dialog-body">
+        <div class="field-grid">
+          <label class="field"><span>Name</span><input name="name" placeholder="build-02" required></label>
+          <label class="field"><span>Group</span><input name="group" value="default" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,31}"></label>
+        </div>
+        <div class="field-grid">
+          <label class="field"><span>Adapter</span><select name="adapter"><option value="opencode">opencode</option></select></label>
+          <label class="field"><span>Transport</span><select name="transport"><option value="h2">h2</option><option value="websocket">websocket</option><option value="poll">poll</option></select></label>
+        </div>
+        <label class="field"><span>Model</span><input name="model" placeholder="relay_proxy/deepseek-v4.1-flash-new"></label>
+        <div class="field-grid">
+          <label class="field"><span>Poll interval (ms)</span><input name="pollIntervalMs" type="number" min="1000" value="5000"></label>
+          <label class="field"><span>Max concurrency</span><input name="maxConcurrency" type="number" min="1" value="1"></label>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="aiExecutorCreateCancel" class="secondary">Cancel</button>
+        <button type="submit">Create token</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog id="aiExecutorDialog" class="dialog">
+    <div class="dialog-head"><h3 id="aiExecutorDialogTitle">Edit executor</h3></div>
+    <form id="aiExecutorForm" class="dialog-form" data-id="">
+      <div class="dialog-body">
+        <label class="field"><span>Name</span><input name="name" required></label>
+        <label class="field"><span>Group (read-only; change with --group + restart)</span><input name="group" readonly></label>
+        <label class="field"><span>Model</span><input name="model" placeholder="relay_proxy/deepseek-v4.1-flash-new"></label>
+        <div class="field-grid">
+          <label class="field"><span>Adapter</span><select name="adapter"><option value="opencode">opencode</option></select></label>
+          <label class="field"><span>Transport</span><select name="transport"><option value="h2">h2</option><option value="websocket">websocket</option><option value="poll">poll</option></select></label>
+        </div>
+        <div class="field-grid">
+          <label class="field"><span>Poll interval (ms)</span><input name="pollIntervalMs" type="number" min="1000" value="5000"></label>
+          <label class="field"><span>Max concurrency</span><input name="maxConcurrency" type="number" min="1" value="1"></label>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="aiExecutorDialogCancel" class="secondary">Cancel</button>
+        <button type="submit" id="aiExecutorDialogSubmit">Save</button>
+      </div>
+    </form>
   </dialog>
 
   <script>
