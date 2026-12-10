@@ -690,12 +690,31 @@ dialog legend {
   #aiExecutorsTable th:last-child,
   #aiExecutorsTable td:last-child { width: 150px; }
 
+  /* Executor row actions stay the same size as the task/project icon actions:
+     26px targets with a 4px gap keep the cluster on one line. */
+  #aiExecutorsTable .executor-action-icon {
+    width: 26px;
+    height: 26px;
+    min-height: 26px;
+  }
+
+  #aiExecutorsTable .executor-more {
+    flex-basis: 26px;
+    width: 26px;
+  }
+
+  /* Align the dropdown's left edge with the first button of the cluster:
+     two 26px buttons plus two 4px gaps. */
   #aiExecutorsTable .executor-more[open] .executor-more-menu {
-    margin-left: -88px;
+    margin-left: -60px;
   }
 }
 
-.executor-action-icon {
+/* Icon-only row actions. Executor actions reuse the task action sizing so the
+   two tables read as the same control; the media queries below only move the
+   two together. */
+.executor-action-icon,
+.task-action-icon {
   display: inline-flex;
   flex: 0 0 auto;
   width: 36px;
@@ -709,7 +728,7 @@ dialog legend {
 .executor-actions {
   align-items: flex-start;
   flex-wrap: nowrap;
-  gap: 8px;
+  gap: 4px;
 }
 
 .executor-more {
@@ -752,17 +771,6 @@ dialog legend {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.task-action-icon {
-  display: inline-flex;
-  flex: 0 0 auto;
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
 }
 
 /* --------------------------------------------------------------- tables */
@@ -1486,25 +1494,25 @@ html[data-role="user"] #aiTaskDetailActions {
   }
 
   #aiExecutorsTable .executor-action-icon {
-    width: 40px;
-    height: 40px;
-    min-height: 40px;
+    width: 34px;
+    height: 34px;
+    min-height: 34px;
   }
 
   #aiExecutorsTable .executor-more {
-    flex-basis: 40px;
-    width: 40px;
+    flex-basis: 34px;
+    width: 34px;
   }
 
   #aiExecutorsTable .executor-more[open] .executor-more-menu {
     width: min(220px, calc(100vw - 64px));
-    margin-left: -92px;
+    margin-left: -76px;
   }
 
   #tab-executors .executor-toolbar-icon {
-    width: 42px;
-    height: 42px;
-    min-height: 42px;
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
   }
 
   .task-action-icon {
