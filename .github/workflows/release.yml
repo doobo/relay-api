@@ -119,7 +119,7 @@ jobs:
             echo "sha256sum --check SHA256SUMS   # 下载后先校验再使用"
             echo '```'
             echo
-            echo "解压后直接运行即可，无需 CGO 或外部依赖（SQLite 数据文件除外）。"
+            echo "解压后包含 relay-api 服务端与 relay-executor 执行器；无需 CGO 或外部依赖（SQLite 数据文件除外）。"
           } > "$notes"
           cat "$notes"
 

@@ -355,7 +355,7 @@ make clean-dist                       # 删除 dist/
 
 默认平台为 linux / darwin / windows × amd64 / arm64，产物命名 `relay-api-<version>-<os>-<arch>`：Unix 打包为 `.tar.gz`，Windows 在有 `zip` 命令时打包为 `.zip`（否则回退 `.tar.gz`），并生成 `SHA256SUMS` 校验文件。版本号通过 `-ldflags "-X main.version=..."` 注入，启动日志会打印该版本号。
 
-每个发布包内含二进制、`LICENSE` 与 `THIRD_PARTY_LICENSES`（三方依赖许可证原文，由 `make licenses` 从 `go.mod` 与模块缓存自动汇编，也可单独运行生成到 `dist/`）。
+每个平台发布包都同时包含 `relay-api` 与 `relay-executor` 两个可执行文件，以及 `LICENSE` 与 `THIRD_PARTY_LICENSES`（三方依赖许可证原文，由 `make licenses` 从 `go.mod` 与模块缓存自动汇编，也可单独运行生成到 `dist/`）。
 
 ## 部署注意
 

@@ -139,15 +139,17 @@ release:
 		os=$${platform%/*}; arch=$${platform#*/}; \
 		ext=""; if [ "$$os" = "windows" ]; then ext=".exe"; fi; \
 		name="$(BINARY)-$(VERSION)-$$os-$$arch"; \
+		executor_name="$(EXECUTOR)-$(VERSION)-$$os-$$arch"; \
 		echo "==> $$os/$$arch"; \
 		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build $(BUILD_FLAGS) -o $(DIST)/$$name$$ext $(PKG) || exit 1; \
+		CGO_ENABLED=0 GOOS=$$os GOARCH=$$arch $(GO) build $(BUILD_FLAGS) -o $(DIST)/$$executor_name$$ext ./cmd/relay-executor || exit 1; \
 		if [ "$$os" = "windows" ] && command -v zip >/dev/null 2>&1; then \
-			( cd $(DIST) && zip -q "$$name.zip" "$$name$$ext" LICENSE THIRD_PARTY_LICENSES ) || exit 1; \
-			rm -f $(DIST)/$$name$$ext; \
+			( cd $(DIST) && zip -q "$$name.zip" "$$name$$ext" "$$executor_name$$ext" LICENSE THIRD_PARTY_LICENSES ) || exit 1; \
+			rm -f $(DIST)/$$name$$ext $(DIST)/$$executor_name$$ext; \
 		else \
 			if [ "$$os" = "windows" ]; then echo "    未找到 zip，改用 tar.gz 打包"; fi; \
-			tar -C $(DIST) -czf $(DIST)/$$name.tar.gz "$$name$$ext" LICENSE THIRD_PARTY_LICENSES || exit 1; \
-			rm -f $(DIST)/$$name$$ext; \
+			tar -C $(DIST) -czf $(DIST)/$$name.tar.gz "$$name$$ext" "$$executor_name$$ext" LICENSE THIRD_PARTY_LICENSES || exit 1; \
+			rm -f $(DIST)/$$name$$ext $(DIST)/$$executor_name$$ext; \
 		fi; \
 	done
 	@cd $(DIST) && files="$$(ls *.tar.gz *.zip 2>/dev/null)"; \
@@ -155,7 +157,7 @@ release:
 	if command -v sha256sum >/dev/null 2>&1; then echo "$$files" | tr ' ' '\\n' | xargs sha256sum > SHA256SUMS; \
 	else echo "$$files" | tr ' ' '\\n' | xargs shasum -a 256 > SHA256SUMS; fi
 	@echo "发布包已生成于 $(DIST)/ (VERSION=$(VERSION)):"; ls -1 $(DIST)
-	@echo "每个发布包内含二进制、LICENSE 与 THIRD_PARTY_LICENSES"
+	@echo "每个发布包内含 relay-api、relay-executor、LICENSE 与 THIRD_PARTY_LICENSES"
 
 ## clean-dist: 删除 $(DIST) 发布目录
 clean-dist:
