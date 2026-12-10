@@ -585,6 +585,186 @@ dialog legend {
   overflow: visible;
 }
 
+/* Executor records have several machine-oriented columns. Give them a stable
+   minimum width instead of letting the browser squeeze every value, and keep
+   the action cluster predictable. */
+@media (min-width: 721px) {
+  /* The project task drawer has nine columns. Give it enough room on desktop;
+     on smaller laptops the table scrolls instead of compressing every cell. */
+  dialog.ai-drawer {
+    width: min(1320px, 94vw);
+  }
+
+  #aiTaskFilters {
+    display: grid;
+    grid-template-columns: minmax(160px, 0.8fr) minmax(260px, 1.5fr) auto 36px 36px;
+    align-items: center;
+  }
+
+  #aiTaskFilters select,
+  #aiTaskFilters input {
+    width: 100%;
+  }
+
+  #aiTaskFilters #aiTaskFilterReset {
+    width: 36px;
+  }
+
+  #aiTaskFilters #aiTaskDrawerCreate {
+    width: 36px;
+  }
+
+  #aiTasksTable {
+    min-width: 1200px;
+  }
+
+  #aiTasksTable th:nth-child(1),
+  #aiTasksTable td:nth-child(1) { width: 100px; }
+  #aiTasksTable th:nth-child(2),
+  #aiTasksTable td:nth-child(2) { width: 260px; }
+  #aiTasksTable th:nth-child(3),
+  #aiTasksTable td:nth-child(3) { width: 130px; }
+  #aiTasksTable th:nth-child(4),
+  #aiTasksTable td:nth-child(4) { width: 120px; }
+  #aiTasksTable th:nth-child(5),
+  #aiTasksTable td:nth-child(5) { width: 160px; }
+  #aiTasksTable th:nth-child(6),
+  #aiTasksTable td:nth-child(6) { width: 80px; }
+  #aiTasksTable th:nth-child(7),
+  #aiTasksTable td:nth-child(7) { width: 90px; }
+  #aiTasksTable th:nth-child(8),
+  #aiTasksTable td:nth-child(8) { width: 170px; }
+  #aiTasksTable th:last-child,
+  #aiTasksTable td:last-child { width: 170px; }
+
+  #aiTasksTable .task-action-icon {
+    width: 26px;
+    height: 26px;
+    min-height: 26px;
+  }
+
+  #aiTasksTable .row-actions {
+    gap: 4px;
+  }
+
+  /* Icon-only project actions: three compact targets occupy less width than
+     the old "Details / Edit / Delete" text buttons, and they stay on one row. */
+  #aiProjectsTable .task-action-icon {
+    width: 26px;
+    height: 26px;
+    min-height: 26px;
+  }
+
+  #aiProjectsTable .row-actions {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
+
+  #aiProjectsTable th:last-child,
+  #aiProjectsTable td:last-child {
+    width: 112px;
+  }
+
+  #aiExecutorsTable {
+    min-width: 1280px;
+  }
+
+  #aiExecutorsTable th:nth-child(1),
+  #aiExecutorsTable td:nth-child(1) { width: 64px; }
+  #aiExecutorsTable th:nth-child(2),
+  #aiExecutorsTable td:nth-child(2) { width: 145px; }
+  #aiExecutorsTable th:nth-child(3),
+  #aiExecutorsTable td:nth-child(3) { width: 105px; }
+  #aiExecutorsTable th:nth-child(4),
+  #aiExecutorsTable td:nth-child(4) { width: 105px; }
+  #aiExecutorsTable th:nth-child(5),
+  #aiExecutorsTable td:nth-child(5) { width: 205px; }
+  #aiExecutorsTable th:nth-child(6),
+  #aiExecutorsTable td:nth-child(6) { width: 105px; }
+  #aiExecutorsTable th:nth-child(7),
+  #aiExecutorsTable td:nth-child(7) { width: 100px; }
+  #aiExecutorsTable th:nth-child(8),
+  #aiExecutorsTable td:nth-child(8) { width: 120px; }
+  #aiExecutorsTable th:nth-child(9),
+  #aiExecutorsTable td:nth-child(9) { width: 170px; }
+  #aiExecutorsTable th:last-child,
+  #aiExecutorsTable td:last-child { width: 150px; }
+
+  #aiExecutorsTable .executor-more[open] .executor-more-menu {
+    margin-left: -88px;
+  }
+}
+
+.executor-action-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.executor-actions {
+  align-items: flex-start;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.executor-more {
+  position: relative;
+  flex: 0 0 36px;
+  width: 36px;
+}
+
+.executor-more > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.executor-more > summary::-webkit-details-marker {
+  display: none;
+}
+
+.executor-more-menu {
+  display: none;
+}
+
+.executor-more[open] .executor-more-menu {
+  display: grid;
+  width: 150px;
+  gap: 5px;
+  margin-top: 6px;
+  padding: 6px;
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.executor-more-menu button {
+  width: 100%;
+  min-height: 32px;
+  text-align: left;
+}
+
+.executor-menu-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.task-action-icon {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
 /* --------------------------------------------------------------- tables */
 
 .table-wrap {
@@ -1135,7 +1315,7 @@ dialog.ai-task-detail {
 /* A right-side drawer for a project's task list. It reuses the dialog shell,
    but pins itself to the viewport edge and fills the height. */
 dialog.ai-drawer {
-  width: min(920px, 100vw);
+  width: min(1320px, 94vw);
   max-width: 100vw;
   height: 100vh;
   height: 100dvh;
@@ -1235,5 +1415,163 @@ html[data-role="user"] #aiTaskDetailActions {
 @media (max-width: 720px) {
   dialog.ai-drawer {
     width: 100vw;
+    max-height: 100dvh;
+  }
+
+  dialog.ai-drawer > .dialog-head,
+  dialog.ai-task-detail > .dialog-head {
+    padding-top: max(16px, env(safe-area-inset-top));
+  }
+
+  dialog.ai-drawer .dialog-body {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+
+  /* Keep task/project controls usable on narrow screens: the descriptive
+     fields wrap inside their cards, while action buttons can use the full row. */
+  #tab-tasks .panel-head,
+  #tab-executors .panel-head {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+
+  #tab-tasks .panel-head > .row-actions,
+  #tab-executors .panel-head > .row-actions {
+    max-width: 100%;
+  }
+
+  #aiProjectsTable td,
+  #aiExecutorsTable td,
+  #aiTasksTable td {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  #aiProjectsTable td:not(.cell-actions),
+  #aiExecutorsTable td:not(.cell-actions),
+  #aiTasksTable td:not(.cell-actions) {
+    align-items: flex-start;
+  }
+
+  #aiProjectsTable td.cell-actions,
+  #aiExecutorsTable td.cell-actions,
+  #aiTasksTable td.cell-actions {
+    justify-content: flex-start;
+  }
+
+  #aiTasksTable td:last-child .row-actions {
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  #aiProjectsTable td:last-child .row-actions {
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  #aiTasksTable .task-action-icon {
+    width: 34px;
+    height: 34px;
+    min-height: 34px;
+  }
+
+  #aiProjectsTable .row-actions,
+  #aiExecutorsTable .row-actions,
+  #aiTasksTable .row-actions {
+    max-width: 100%;
+  }
+
+  #aiExecutorsTable .executor-actions {
+    flex-wrap: wrap;
+  }
+
+  #aiExecutorsTable .executor-action-icon {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+
+  #aiExecutorsTable .executor-more {
+    flex-basis: 40px;
+    width: 40px;
+  }
+
+  #aiExecutorsTable .executor-more[open] .executor-more-menu {
+    width: min(220px, calc(100vw - 64px));
+    margin-left: -92px;
+  }
+
+  #tab-executors .executor-toolbar-icon {
+    width: 42px;
+    height: 42px;
+    min-height: 42px;
+  }
+
+  .task-action-icon {
+    width: 40px;
+    height: 40px;
+    min-height: 40px;
+  }
+
+  dialog .dialog-actions button.task-action-icon,
+  dialog .task-comment-form button.task-action-icon {
+    flex: 0 0 42px;
+  }
+
+  /* Filters stay compact: fields span the drawer and the two actions share a
+     row rather than becoming four full-width controls. */
+  #aiTaskFilters {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 42px 42px;
+    align-items: stretch;
+  }
+
+  #aiTaskFilters select,
+  #aiTaskFilters input {
+    grid-column: 1 / -1;
+    width: 100%;
+  }
+
+  #aiTaskFilters button {
+    width: 100%;
+  }
+
+  #aiTaskFilters #aiTaskFilterReset,
+  #aiTaskFilters #aiTaskDrawerCreate {
+    width: 42px;
+  }
+
+  /* The task detail has enough scrolling content to benefit from using the
+     whole phone viewport; its header and action bar remain fixed by the dialog
+     shell, while the body scrolls independently. */
+  dialog.ai-task-detail {
+    width: 100vw;
+    max-width: 100vw;
+    height: 100vh;
+    height: 100dvh;
+    max-height: 100dvh;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+  }
+
+  dialog.ai-task-detail .info-list > div {
+    display: grid;
+    grid-template-columns: minmax(76px, 0.3fr) minmax(0, 1fr);
+    align-items: start;
+    gap: 8px;
+  }
+
+  dialog.ai-task-detail .info-list dt {
+    min-width: 0;
+  }
+
+  dialog.ai-task-detail .info-list dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  dialog.ai-task-detail .dialog-actions {
+    padding-bottom: max(16px, env(safe-area-inset-bottom));
   }
 }

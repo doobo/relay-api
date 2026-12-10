@@ -30,6 +30,28 @@ func queueTestTask(t *testing.T, id int64) {
 	}
 }
 
+func TestUpdateAIExecutorExpiryModelAndConfigPath(t *testing.T) {
+	openAITaskTestDB(t)
+	executor := newTestExecutor(t, "editable", "default")
+	expiresAt := time.Now().Add(24 * time.Hour).UnixMilli()
+	model := "relay_proxy/test-model"
+	configPath := "/tmp/custom executor.json"
+	updated, err := UpdateAIExecutor(executor.ID, AIExecutorPatch{
+		TokenExpiresAt: &expiresAt,
+		Model:          &model,
+		ConfigPath:     &configPath,
+	})
+	if err != nil {
+		t.Fatalf("update executor: %v", err)
+	}
+	if updated == nil {
+		t.Fatal("updated executor is nil")
+	}
+	if updated.TokenExpiresAt != expiresAt || updated.Model != model || updated.ConfigPath != configPath {
+		t.Fatalf("updated fields = expiry %d, model %q, config path %q", updated.TokenExpiresAt, updated.Model, updated.ConfigPath)
+	}
+}
+
 func TestClaimIsExclusiveAndBusy(t *testing.T) {
 	openAITaskTestDB(t)
 	project, err := CreateAIProject(NewAIProject{Code: "P", Name: "P", Workdir: "/tmp", Enabled: true})

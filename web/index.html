@@ -41,6 +41,63 @@
       <line x1="18" y1="6" x2="6" y2="18"/>
       <line x1="6" y1="6" x2="18" y2="18"/>
     </symbol>
+    <symbol id="feather-key" viewBox="0 0 24 24">
+      <circle cx="7.5" cy="15.5" r="5.5"/>
+      <path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>
+    </symbol>
+    <symbol id="feather-edit-2" viewBox="0 0 24 24">
+      <path d="M17 3a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Z"/>
+      <path d="m15 5 4 4"/>
+    </symbol>
+    <symbol id="feather-more-horizontal" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="1"/>
+      <circle cx="19" cy="12" r="1"/>
+      <circle cx="5" cy="12" r="1"/>
+    </symbol>
+    <symbol id="feather-power" viewBox="0 0 24 24">
+      <path d="M18.4 6.6a9 9 0 1 1-12.8 0"/>
+      <path d="M12 2v10"/>
+    </symbol>
+    <symbol id="feather-refresh-cw" viewBox="0 0 24 24">
+      <path d="M20 7v5h-5M4 17v-5h5"/>
+      <path d="M5.6 9A7 7 0 0 1 17 5l3 2M4 17l3 2a7 7 0 0 0 11.4-4"/>
+    </symbol>
+    <symbol id="feather-trash-2" viewBox="0 0 24 24">
+      <path d="M3 6h18M8 6V4h8v2m3 0-1 14H6L5 6"/>
+      <path d="M10 11v5m4-5v5"/>
+    </symbol>
+    <symbol id="feather-plus" viewBox="0 0 24 24">
+      <path d="M12 5v14M5 12h14"/>
+    </symbol>
+    <symbol id="feather-copy" viewBox="0 0 24 24">
+      <rect x="8" y="8" width="13" height="13" rx="2"/>
+      <path d="M16 8V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h3"/>
+    </symbol>
+    <symbol id="feather-folder-open" viewBox="0 0 24 24">
+      <path d="m3 7 1-3h6l2 2h8a2 2 0 0 1 2 2v2M3 7v12a2 2 0 0 0 2 2h13l3-11H6a3 3 0 0 0-3 3"/>
+    </symbol>
+    <symbol id="feather-eye" viewBox="0 0 24 24">
+      <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/>
+      <circle cx="12" cy="12" r="3"/>
+    </symbol>
+    <symbol id="feather-send" viewBox="0 0 24 24">
+      <path d="m22 2-7 20-4-9-9-4Z"/>
+      <path d="M22 2 11 13"/>
+    </symbol>
+    <symbol id="feather-slash" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="10"/>
+      <path d="m4.9 4.9 14.2 14.2"/>
+    </symbol>
+    <symbol id="feather-play" viewBox="0 0 24 24">
+      <path d="m5 3 14 9-14 9Z"/>
+    </symbol>
+    <symbol id="feather-check-circle" viewBox="0 0 24 24">
+      <path d="M22 11.1V12a10 10 0 1 1-5.9-9.1"/>
+      <path d="m9 11 3 3L22 4"/>
+    </symbol>
+    <symbol id="feather-message-square" viewBox="0 0 24 24">
+      <path d="M21 15a4 4 0 0 1-4 4H7l-4 3V7a4 4 0 0 1 4-4h10a4 4 0 0 1 4 4Z"/>
+    </symbol>
   </svg>
 
   <a class="skip-link app-view hidden" href="#mainContent">Skip to content</a>
@@ -165,7 +222,7 @@
         </div>
         <div class="table-wrap">
           <table id="providersTable" data-mobile="cards">
-            <thead><tr><th>ID</th><th>Name</th><th>Type</th><th>Base URL</th><th>Headers</th><th>Key</th><th>Enabled</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>Name</th><th>Type</th><th>Base URL</th><th>Headers</th><th>Key</th><th>Enabled</th><th>Action</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -181,7 +238,7 @@
         </div>
         <div class="table-wrap">
           <table id="modelsTable" data-mobile="cards">
-            <thead><tr><th>ID</th><th>Alias</th><th>Provider</th><th>Upstream</th><th>Enabled</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>Alias</th><th>Provider</th><th>Upstream</th><th>Enabled</th><th>Action</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -198,7 +255,7 @@
         <div id="newKeyBanner" class="banner hidden" role="status"></div>
         <div class="table-wrap">
           <table id="keysTable" data-mobile="cards">
-            <thead><tr><th>ID</th><th>Name</th><th>Prefix</th><th>Scope</th><th>Models</th><th>RPM</th><th>Limits (req/tok)</th><th>Last Used</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>Name</th><th>Prefix</th><th>Scope</th><th>Models</th><th>RPM</th><th>Limits (req/tok)</th><th>Last Used</th><th>Action</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -244,7 +301,7 @@
         </div>
         <div class="table-wrap">
           <table id="configsTable" data-mobile="cards">
-            <thead><tr><th>ID</th><th>Name</th><th>Method</th><th>URL</th><th>Requests</th><th>Errors</th><th>Key</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>Name</th><th>Method</th><th>URL</th><th>Requests</th><th>Errors</th><th>Key</th><th>Action</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -256,11 +313,13 @@
       <div class="panel">
         <div class="panel-head">
           <h2>AI Projects</h2>
-          <button type="button" id="aiProjectCreateBtn" class="secondary small admin-only">New project</button>
+          <button type="button" id="aiProjectCreateBtn" class="secondary small admin-only task-action-icon task-toolbar-icon" aria-label="New project" title="New project">
+            <svg class="ai-icon" aria-hidden="true"><use href="#feather-plus"></use></svg>
+          </button>
         </div>
         <div class="table-wrap">
           <table id="aiProjectsTable" data-mobile="cards">
-            <thead><tr><th>ID</th><th>Code</th><th>Name</th><th>Directory</th><th>Enabled</th><th>Tasks</th><th>Updated</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>Code</th><th>Name</th><th>Directory</th><th>Enabled</th><th>Tasks</th><th>Updated</th><th>Action</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -274,13 +333,17 @@
         <div class="panel-head">
           <h2>AI Executors</h2>
           <div class="row-actions">
-            <button type="button" id="aiExecutorCreateBtn" class="secondary small admin-only">New executor token</button>
-            <button type="button" id="aiExecutorEnrollmentBtn" class="secondary small admin-only">Copy enrollment</button>
+            <button type="button" id="aiExecutorCreateBtn" class="secondary small admin-only executor-action-icon executor-toolbar-icon" aria-label="New executor token" title="New executor token">
+              <svg class="ai-icon" aria-hidden="true"><use href="#feather-plus"></use></svg>
+            </button>
+            <button type="button" id="aiExecutorEnrollmentBtn" class="secondary small admin-only executor-action-icon executor-toolbar-icon" aria-label="Copy enrollment" title="Copy enrollment">
+              <svg class="ai-icon" aria-hidden="true"><use href="#feather-copy"></use></svg>
+            </button>
           </div>
         </div>
         <div class="table-wrap">
           <table id="aiExecutorsTable" data-mobile="cards">
-            <thead><tr><th>ID</th><th>Name</th><th>Group</th><th>Adapter</th><th>Model</th><th>Transport</th><th>Status</th><th>Current task</th><th>Last seen</th><th></th></tr></thead>
+            <thead><tr><th>ID</th><th>Name</th><th>Group</th><th>Adapter</th><th>Model</th><th>Transport</th><th>Status</th><th>Current task</th><th>Last seen</th><th>Action</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -813,10 +876,6 @@
       </div>
     </div>
     <div class="dialog-body">
-      <div class="panel-head">
-        <span id="aiTaskDrawerCount" class="hint" role="status"></span>
-        <button type="button" id="aiTaskDrawerCreate" class="secondary small admin-only">New task</button>
-      </div>
       <form id="aiTaskFilters" class="form-inline">
         <select id="aiTaskStatusFilter" aria-label="Filter by status">
           <option value="">all statuses</option>
@@ -828,11 +887,16 @@
         </select>
         <input id="aiTaskSearch" placeholder="search title / content" aria-label="Search tasks" autocomplete="off">
         <button type="submit">Filter</button>
-        <button type="button" id="aiTaskFilterReset" class="secondary">Reset</button>
+        <button type="button" id="aiTaskFilterReset" class="secondary task-action-icon" aria-label="Reset filters" title="Reset filters">
+          <svg class="ai-icon" aria-hidden="true"><use href="#feather-refresh-cw"></use></svg>
+        </button>
+        <button type="button" id="aiTaskDrawerCreate" class="secondary small admin-only task-action-icon task-toolbar-icon" aria-label="New task" title="New task">
+          <svg class="ai-icon" aria-hidden="true"><use href="#feather-plus"></use></svg>
+        </button>
       </form>
       <div class="table-wrap">
         <table id="aiTasksTable" data-mobile="cards">
-          <thead><tr><th>Prefix</th><th>Title</th><th>Status</th><th>Group</th><th>Executor</th><th>Score</th><th>Records</th><th>Updated</th><th></th></tr></thead>
+          <thead><tr><th>Prefix</th><th>Title</th><th>Status</th><th>Group</th><th>Executor</th><th>Score</th><th>Records</th><th>Updated</th><th>Action</th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
@@ -898,9 +962,15 @@
       <pre id="aiTaskDetailResult" class="code-block"></pre>
       <h4>Prompt</h4>
       <div class="row-actions">
-        <button type="button" id="aiTaskPromptExecute" class="small admin-only">Copy execution prompt</button>
-        <button type="button" id="aiTaskPromptContinue" class="small admin-only">Copy continue prompt</button>
-        <button type="button" id="aiTaskPromptVerify" class="small admin-only">Copy verification prompt</button>
+        <button type="button" id="aiTaskPromptExecute" class="small admin-only task-action-icon" aria-label="Copy execution prompt" title="Copy execution prompt">
+          <svg class="ai-icon" aria-hidden="true"><use href="#feather-play"></use></svg>
+        </button>
+        <button type="button" id="aiTaskPromptContinue" class="small admin-only task-action-icon" aria-label="Copy continue prompt" title="Copy continue prompt">
+          <svg class="ai-icon" aria-hidden="true"><use href="#feather-refresh-cw"></use></svg>
+        </button>
+        <button type="button" id="aiTaskPromptVerify" class="small admin-only task-action-icon" aria-label="Copy verification prompt" title="Copy verification prompt">
+          <svg class="ai-icon" aria-hidden="true"><use href="#feather-check-circle"></use></svg>
+        </button>
       </div>
       <textarea id="aiTaskPromptPreview" class="prompt-preview" rows="8" readonly placeholder="Choose a prompt to preview it here."></textarea>
       <h4>Records</h4>
@@ -918,15 +988,27 @@
           <option value="3">3 - discarded</option>
           <option value="4">4 - failed</option>
         </select>
-        <button type="submit" class="admin-only">Add comment</button>
-        <button type="button" id="aiTaskCopyComment" class="secondary">Copy with prefix</button>
+        <button type="submit" class="admin-only task-action-icon" aria-label="Add comment" title="Add comment">
+          <svg class="ai-icon" aria-hidden="true"><use href="#feather-message-square"></use></svg>
+        </button>
+        <button type="button" id="aiTaskCopyComment" class="secondary task-action-icon" aria-label="Copy with prefix" title="Copy with prefix">
+          <svg class="ai-icon" aria-hidden="true"><use href="#feather-copy"></use></svg>
+        </button>
       </form>
     </div>
     <div class="dialog-actions" id="aiTaskDetailActions">
-      <button type="button" id="aiTaskQueue" class="admin-only">Queue</button>
-      <button type="button" id="aiTaskRequeue" class="secondary admin-only">Requeue</button>
-      <button type="button" id="aiTaskCancelExecution" class="danger admin-only">Cancel execution</button>
-      <button type="button" id="aiTaskResetToken" class="secondary admin-only">Reset token</button>
+      <button type="button" id="aiTaskQueue" class="admin-only task-action-icon" aria-label="Queue" title="Queue">
+        <svg class="ai-icon" aria-hidden="true"><use href="#feather-send"></use></svg>
+      </button>
+      <button type="button" id="aiTaskRequeue" class="secondary admin-only task-action-icon" aria-label="Requeue" title="Requeue">
+        <svg class="ai-icon" aria-hidden="true"><use href="#feather-refresh-cw"></use></svg>
+      </button>
+      <button type="button" id="aiTaskCancelExecution" class="danger admin-only task-action-icon" aria-label="Cancel execution" title="Cancel execution">
+        <svg class="ai-icon" aria-hidden="true"><use href="#feather-x"></use></svg>
+      </button>
+      <button type="button" id="aiTaskResetToken" class="secondary admin-only task-action-icon" aria-label="Reset token" title="Reset token">
+        <svg class="ai-icon" aria-hidden="true"><use href="#feather-key"></use></svg>
+      </button>
     </div>
   </dialog>
 
@@ -999,6 +1081,10 @@
         <label class="field"><span>Name</span><input name="name" required></label>
         <label class="field"><span>Group (read-only; change with --group + restart)</span><input name="group" readonly></label>
         <label class="field"><span>Model</span><input name="model" placeholder="relay_proxy/deepseek-v4.1-flash-new"></label>
+        <div class="field-grid">
+          <label class="field"><span>Expires (blank = never)</span><input name="expiresAt" type="date"></label>
+          <label class="field"><span>Local config path</span><input name="configPath" value="/etc/relay-executor/executor.json"></label>
+        </div>
         <div class="field-grid">
           <label class="field"><span>Adapter</span><select name="adapter"><option value="opencode">opencode</option></select></label>
           <label class="field"><span>Transport</span><select name="transport"><option value="h2">h2</option><option value="websocket">websocket</option><option value="poll">poll</option></select></label>

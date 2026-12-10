@@ -100,9 +100,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		if response.Group != "" {
 			r.cfg.Group = response.Group
 		}
-		if response.HeartbeatSeconds > 0 {
-			r.cfg.Heartbeat = time.Duration(response.HeartbeatSeconds) * time.Second
-		}
+		r.applyServerHeartbeat(response.HeartbeatSeconds)
 		slog.Info("executor registered", "executor_id", response.ExecutorID, "name", r.cfg.Name, "group", r.cfg.Group)
 	}
 	r.client.SetToken(token)
@@ -126,13 +124,12 @@ func (r *Runner) Run(ctx context.Context) error {
 		if hello.Group != "" {
 			r.cfg.Group = hello.Group
 		}
-		if hello.HeartbeatSeconds > 0 {
-			r.cfg.Heartbeat = time.Duration(hello.HeartbeatSeconds) * time.Second
-		}
+		r.applyServerHeartbeat(hello.HeartbeatSeconds)
 		r.state.Group = r.cfg.Group
 		_ = SaveState(r.cfg.StateFile, r.state)
 		slog.Info("executor started", "executor_id", hello.ExecutorID, "group", r.cfg.Group,
-			"transport", r.cfg.Transport, "model", r.cfg.Opencode.Model)
+			"transport", r.cfg.Transport, "model", r.cfg.Opencode.Model,
+			"heartbeat", r.cfg.Heartbeat.String())
 	}
 	if r.once {
 		task, err := r.client.Claim(ctx, 0)
@@ -265,6 +262,18 @@ func (r *Runner) heartbeatLoop(ctx context.Context, claim *ClaimedTask) {
 				slog.Warn("heartbeat failed", "task_id", claim.Task.ID, "error", err)
 			}
 		}
+	}
+}
+
+func (r *Runner) applyServerHeartbeat(seconds int) {
+	if seconds <= 0 {
+		return
+	}
+	server := time.Duration(seconds) * time.Second
+	// Honor a shorter locally configured interval so a failing heartbeat can
+	// be noticed (and retried) well inside the server-side claim lease.
+	if r.cfg.Heartbeat <= 0 || server < r.cfg.Heartbeat {
+		r.cfg.Heartbeat = server
 	}
 }
 

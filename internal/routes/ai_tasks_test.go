@@ -263,6 +263,49 @@ func TestAITaskPromptValidationAndProjectDeleteCascade(t *testing.T) {
 	}
 }
 
+func TestAITaskPermanentDeleteRemovesTaskHistory(t *testing.T) {
+	harness := newAITaskHarness(t)
+	recorder := harness.call(t, http.MethodPost, "/admin/ai-projects", "test-admin",
+		`{"code":"P","name":"P","workdir":"/tmp/p"}`)
+	var project aiProjectDTO
+	decodeInto(t, recorder, &project)
+	recorder = harness.call(t, http.MethodPost, "/admin/ai-tasks", "test-admin",
+		`{"projectId":`+strconv.FormatInt(project.ID, 10)+`,"title":"t","content":"c"}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create task status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var created struct {
+		Task aiTaskDTO `json:"task"`
+	}
+	decodeInto(t, recorder, &created)
+	comment := "task history"
+	if _, _, err := db.AppendAITaskRun(db.AITaskRunInput{
+		TaskID:  created.Task.ID,
+		Kind:    "comment",
+		Source:  "admin",
+		Comment: &comment,
+	}); err != nil {
+		t.Fatalf("append task history: %v", err)
+	}
+
+	recorder = harness.call(t, http.MethodDelete,
+		"/admin/ai-tasks/"+strconv.FormatInt(created.Task.ID, 10)+"/delete", "test-admin", "")
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("permanent delete status = %d: %s", recorder.Code, recorder.Body.String())
+	}
+	if recorder := harness.call(t, http.MethodGet,
+		"/admin/ai-tasks/"+strconv.FormatInt(created.Task.ID, 10), "test-admin", ""); recorder.Code != http.StatusNotFound {
+		t.Fatalf("deleted task GET status = %d, want 404: %s", recorder.Code, recorder.Body.String())
+	}
+	runs, err := db.ListAITaskRuns(created.Task.ID, 10, 0)
+	if err != nil {
+		t.Fatalf("list deleted task history: %v", err)
+	}
+	if len(runs) != 0 {
+		t.Fatalf("task history rows after delete = %d, want 0", len(runs))
+	}
+}
+
 func TestAITaskIdempotencyKey(t *testing.T) {
 	harness := newAITaskHarness(t)
 	recorder := harness.call(t, http.MethodPost, "/admin/ai-projects", "test-admin",

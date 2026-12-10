@@ -279,6 +279,8 @@ CREATE TABLE IF NOT EXISTS ai_executors (
   token_enc TEXT NOT NULL,
   token_prefix TEXT NOT NULL,
   token_rotated_at INTEGER NOT NULL,
+  token_expires_at INTEGER NOT NULL DEFAULT 0,
+  config_path TEXT NOT NULL DEFAULT '/etc/relay-executor/executor.json',
   hostname TEXT,
   version TEXT,
   labels TEXT,
@@ -433,6 +435,12 @@ func Migrate(db *sql.DB) error {
 			return err
 		}
 		if err := ensureColumn(tx, "ai_executors", "model", "TEXT"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "ai_executors", "token_expires_at", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+			return err
+		}
+		if err := ensureColumn(tx, "ai_executors", "config_path", "TEXT NOT NULL DEFAULT '/etc/relay-executor/executor.json'"); err != nil {
 			return err
 		}
 		// Added with the bounded /free defaults.

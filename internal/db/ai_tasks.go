@@ -28,6 +28,9 @@ var (
 	ErrAITaskDiscarded = errors.New("ai task is discarded")
 	// ErrAITaskFailed is returned when a write targets a failed task.
 	ErrAITaskFailed = errors.New("ai task is failed")
+	// ErrAITaskExecutionRunning prevents deleting a task while an executor is
+	// actively working on it.
+	ErrAITaskExecutionRunning = errors.New("ai task has a running execution")
 )
 
 // AIProjectRow is one project that owns AI tasks.
@@ -221,6 +224,50 @@ func DeleteAIProject(id int64) (bool, error) {
 			return err
 		}
 		result, err := tx.Exec(`DELETE FROM ai_projects WHERE id = ?`, id)
+		if err != nil {
+			return err
+		}
+		affected, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		removed = affected > 0
+		return nil
+	})
+	if err != nil {
+		return false, err
+	}
+	return removed, nil
+}
+
+// DeleteAITask permanently removes a task and its history. Running executions
+// must be cancelled first so an executor cannot continue against a deleted task.
+func DeleteAITask(id int64) (bool, error) {
+	removed := false
+	err := Transaction(func(tx *sql.Tx) error {
+		var exists int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM ai_tasks WHERE id = ?`, id).Scan(&exists); err != nil {
+			return err
+		}
+		if exists == 0 {
+			return nil
+		}
+		var running int
+		if err := tx.QueryRow(
+			`SELECT COUNT(*) FROM ai_task_executions WHERE task_id = ? AND status = 'running'`, id,
+		).Scan(&running); err != nil {
+			return err
+		}
+		if running > 0 {
+			return ErrAITaskExecutionRunning
+		}
+		if _, err := tx.Exec(`DELETE FROM ai_task_runs WHERE task_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM ai_task_executions WHERE task_id = ?`, id); err != nil {
+			return err
+		}
+		result, err := tx.Exec(`DELETE FROM ai_tasks WHERE id = ?`, id)
 		if err != nil {
 			return err
 		}

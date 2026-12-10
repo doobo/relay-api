@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"time"
 
 	"relay-api/internal/db"
 	"relay-api/internal/httperr"
@@ -43,6 +44,10 @@ func ExecutorTokenAuth(limiter *RateLimiter, rateLimit int) func(http.Handler) h
 			}
 			if !executor.Enabled {
 				httperr.Write(w, http.StatusForbidden, "Executor is disabled", "permission_error", "executor_disabled")
+				return
+			}
+			if executor.TokenExpiresAt > 0 && executor.TokenExpiresAt <= time.Now().UnixMilli() {
+				httperr.Write(w, http.StatusUnauthorized, "Executor token has expired", "authentication_error", "executor_token_expired")
 				return
 			}
 			if retry, allowed := limiter.Check("executor:"+strconv.FormatInt(executor.ID, 10), rateLimit); !allowed {

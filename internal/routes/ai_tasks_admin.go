@@ -43,6 +43,7 @@ func (h *AITaskAdmin) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/ai-projects/{id}", h.projectByID)
 	mux.HandleFunc("/admin/ai-tasks", h.tasks)
 	mux.HandleFunc("/admin/ai-tasks/{id}", h.taskByID)
+	mux.HandleFunc("/admin/ai-tasks/{id}/delete", h.taskDelete)
 	mux.HandleFunc("/admin/ai-tasks/{id}/token/reset", h.taskResetToken)
 	mux.HandleFunc("/admin/ai-tasks/{id}/prompt", h.taskPrompt)
 	mux.HandleFunc("/admin/ai-tasks/{id}/comments", h.taskComment)
@@ -690,6 +691,36 @@ func (h *AITaskAdmin) discardTask(w http.ResponseWriter, r *http.Request, id int
 		}
 	}
 	_ = db.RecordAudit("ai_task_discard", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	httperr.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+func (h *AITaskAdmin) taskDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		methodNotAllowed(w, "DELETE")
+		return
+	}
+	id, ok := pathID(r)
+	if !ok {
+		invalidRequest(w, "Invalid id")
+		return
+	}
+	removed, err := db.DeleteAITask(id)
+	if errors.Is(err, db.ErrAITaskExecutionRunning) {
+		httperr.Write(w, http.StatusConflict, "Cancel the running execution before deleting this task", "invalid_request_error", "task_execution_running")
+		return
+	}
+	if err != nil {
+		internalError(w, "delete ai task", err)
+		return
+	}
+	if !removed {
+		httperr.NotFound(w)
+		return
+	}
+	_ = db.RecordAudit("ai_task_delete", "ai_task:"+strconv.FormatInt(id, 10), clientIP(r))
+	if h.hub != nil {
+		h.hub.NotifyAll()
+	}
 	httperr.WriteJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 

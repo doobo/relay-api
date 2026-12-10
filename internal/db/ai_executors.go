@@ -27,6 +27,8 @@ type AIExecutorRow struct {
 	TokenEnc       string
 	TokenPrefix    string
 	TokenRotatedAt int64
+	TokenExpiresAt int64
+	ConfigPath     string
 	Hostname       *string
 	Version        *string
 	Labels         *string
@@ -41,7 +43,7 @@ type AIExecutorRow struct {
 const aiExecutorColumns = `id, name, group_name, adapter, model, transport, poll_interval_ms,
 	max_concurrency, enabled, instance_id, registered_via, token_hash, token_enc,
 	token_prefix, token_rotated_at, hostname, version, labels, last_seen_at,
-	last_error, created_by, registered_at, created_at, updated_at`
+	last_error, created_by, registered_at, created_at, updated_at, token_expires_at, config_path`
 
 func scanAIExecutor(row interface{ Scan(...any) error }) (*AIExecutorRow, error) {
 	var (
@@ -64,6 +66,7 @@ func scanAIExecutor(row interface{ Scan(...any) error }) (*AIExecutorRow, error)
 		&executor.TokenEnc, &executor.TokenPrefix, &executor.TokenRotatedAt,
 		&hostname, &version, &labels, &lastSeen, &lastError, &createdBy,
 		&registeredAt, &executor.CreatedAt, &executor.UpdatedAt,
+		&executor.TokenExpiresAt, &executor.ConfigPath,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
@@ -312,6 +315,8 @@ type AIExecutorPatch struct {
 	Name           *string
 	Adapter        *string
 	Model          *string
+	ConfigPath     *string
+	TokenExpiresAt *int64
 	Transport      *string
 	PollIntervalMs *int
 	MaxConcurrency *int
@@ -333,6 +338,12 @@ func UpdateAIExecutor(id int64, patch AIExecutorPatch) (*AIExecutorRow, error) {
 	if patch.Model != nil {
 		executor.Model = strings.TrimSpace(*patch.Model)
 	}
+	if patch.ConfigPath != nil {
+		executor.ConfigPath = strings.TrimSpace(*patch.ConfigPath)
+	}
+	if patch.TokenExpiresAt != nil {
+		executor.TokenExpiresAt = *patch.TokenExpiresAt
+	}
 	if patch.Transport != nil {
 		executor.Transport = strings.TrimSpace(*patch.Transport)
 	}
@@ -347,10 +358,11 @@ func UpdateAIExecutor(id int64, patch AIExecutorPatch) (*AIExecutorRow, error) {
 	}
 	now := time.Now().UnixMilli()
 	if _, err := Get().Exec(
-		`UPDATE ai_executors SET name = ?, adapter = ?, model = ?, transport = ?,
-		 poll_interval_ms = ?, max_concurrency = ?, enabled = ?, updated_at = ?
+		`UPDATE ai_executors SET name = ?, adapter = ?, model = ?, config_path = ?,
+		 token_expires_at = ?, transport = ?, poll_interval_ms = ?, max_concurrency = ?, enabled = ?, updated_at = ?
 		 WHERE id = ?`,
-		executor.Name, executor.Adapter, emptyStringNull(executor.Model), executor.Transport, executor.PollIntervalMs,
+		executor.Name, executor.Adapter, emptyStringNull(executor.Model), executor.ConfigPath,
+		executor.TokenExpiresAt, executor.Transport, executor.PollIntervalMs,
 		executor.MaxConcurrency, boolToInt(executor.Enabled), now, id,
 	); err != nil {
 		return nil, err

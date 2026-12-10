@@ -42,6 +42,8 @@ type aiExecutorDTO struct {
 	GroupName         string  `json:"group_name"`
 	Adapter           string  `json:"adapter"`
 	Model             string  `json:"model"`
+	ConfigPath        string  `json:"config_path"`
+	ExpiresAt         int64   `json:"expires_at"`
 	Transport         string  `json:"transport"`
 	PollIntervalMs    int     `json:"poll_interval_ms"`
 	MaxConcurrency    int     `json:"max_concurrency"`
@@ -77,7 +79,8 @@ func (h *AIExecutorAdmin) toDTO(status db.AIExecutorStatus, now int64) aiExecuto
 	}
 	return aiExecutorDTO{
 		ID: row.ID, Name: row.Name, GroupName: row.GroupName, Adapter: row.Adapter,
-		Model: row.Model, Transport: row.Transport, PollIntervalMs: row.PollIntervalMs,
+		Model: row.Model, ConfigPath: row.ConfigPath, ExpiresAt: row.TokenExpiresAt,
+		Transport: row.Transport, PollIntervalMs: row.PollIntervalMs,
 		MaxConcurrency: row.MaxConcurrency, Enabled: boolInt(row.Enabled),
 		Online: online, Busy: status.RunningExecutions > 0, Status: state,
 		CurrentTaskID: status.CurrentTaskID, RunningExecutions: status.RunningExecutions,
@@ -237,6 +240,8 @@ func (h *AIExecutorAdmin) updateExecutor(w http.ResponseWriter, r *http.Request,
 		Name           *string `json:"name"`
 		Adapter        *string `json:"adapter"`
 		Model          *string `json:"model"`
+		ConfigPath     *string `json:"configPath"`
+		ExpiresAt      *int64  `json:"expiresAt"`
 		Transport      *string `json:"transport"`
 		PollIntervalMs *int    `json:"pollIntervalMs"`
 		MaxConcurrency *int    `json:"maxConcurrency"`
@@ -265,8 +270,25 @@ func (h *AIExecutorAdmin) updateExecutor(w http.ResponseWriter, r *http.Request,
 		invalidRequest(w, "maxConcurrency must be positive")
 		return
 	}
+	if body.ConfigPath != nil {
+		path := strings.TrimSpace(*body.ConfigPath)
+		if path == "" || len(path) > 4096 || strings.ContainsRune(path, '\x00') {
+			invalidRequest(w, "configPath must be a non-empty path shorter than 4096 characters")
+			return
+		}
+		body.ConfigPath = &path
+	}
+	if body.ExpiresAt != nil && *body.ExpiresAt < 0 {
+		invalidRequest(w, "expiresAt must be zero (never) or a future timestamp")
+		return
+	}
+	if body.ExpiresAt != nil && *body.ExpiresAt > 0 && *body.ExpiresAt <= nowMs() {
+		invalidRequest(w, "expiresAt must be in the future")
+		return
+	}
 	executor, err := db.UpdateAIExecutor(id, db.AIExecutorPatch{
-		Name: body.Name, Adapter: body.Adapter, Model: body.Model, Transport: body.Transport,
+		Name: body.Name, Adapter: body.Adapter, Model: body.Model,
+		ConfigPath: body.ConfigPath, TokenExpiresAt: body.ExpiresAt, Transport: body.Transport,
 		PollIntervalMs: body.PollIntervalMs, MaxConcurrency: body.MaxConcurrency,
 		Enabled: body.Enabled,
 	})
@@ -498,14 +520,17 @@ func (h *AIExecutorAdmin) enrollmentPayload(r *http.Request, token string, expir
 		},
 		"auth": map[string]any{
 			"mode": mode, "config_path": path,
-			"command": "relay-executor serve --config " + path,
+			"command": "relay-executor serve --config " + shellQuote(path),
 			"config":  cfg,
 		},
 	}
 }
 
 func (h *AIExecutorAdmin) authPayload(r *http.Request, executor db.AIExecutorRow, token string) map[string]any {
-	path := authConfigPath(r)
+	path := authConfigPathFor(r, executor.ConfigPath)
+	if path == "" {
+		path = "/etc/relay-executor/executor.json"
+	}
 	fallback := h.cfg.AIExecutorDefaultModel
 	if executor.Model != "" {
 		fallback = executor.Model
@@ -532,7 +557,7 @@ func (h *AIExecutorAdmin) authPayload(r *http.Request, executor db.AIExecutorRow
 	return map[string]any{
 		"mode":           "command",
 		"config_path":    path,
-		"command":        "relay-executor serve --config " + path,
+		"command":        "relay-executor serve --config " + shellQuote(path),
 		"config":         cfg,
 		"inline_command": inline,
 	}
@@ -568,11 +593,19 @@ func (h *AIExecutorAdmin) publicBaseURL(r *http.Request) string {
 }
 
 func authConfigPath(r *http.Request) string {
+	return authConfigPathFor(r, "/etc/relay-executor/executor.json")
+}
+
+func authConfigPathFor(r *http.Request, fallback string) string {
 	path := strings.TrimSpace(r.URL.Query().Get("path"))
 	if path == "" {
-		path = "/etc/relay-executor/executor.json"
+		path = strings.TrimSpace(fallback)
 	}
 	return path
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
 }
 
 func authModel(r *http.Request, fallback string) string {

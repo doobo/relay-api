@@ -13,7 +13,6 @@ import {
   fillTable,
   fillTableMessage,
   openDialog,
-  smallButton,
   wrapButtons,
 } from "../core/dom.js";
 import { fmtTime } from "../core/format.js";
@@ -44,12 +43,20 @@ function statusBadge(status, queued = false) {
   return badge(`${status} - ${meta.label}`, meta.className);
 }
 
-function plainButton(text, onClick, className = "small") {
+function taskActionButton(label, iconName, onClick, className = "small") {
   const button = document.createElement("button");
   button.type = "button";
-  button.textContent = text;
-  button.className = className;
+  button.className = `${className} task-action-icon`;
+  button.setAttribute("aria-label", label);
+  button.title = label;
   button.onclick = onClick;
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.classList.add("ai-icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#feather-${iconName}`);
+  svg.appendChild(use);
+  button.appendChild(svg);
   return button;
 }
 
@@ -128,9 +135,9 @@ export async function loadTasks() {
         String(project.task_count),
         fmtTime(project.updated_at),
         wrapButtons(
-          plainButton("Details", () => openTaskDrawer(project)),
-          smallButton("Edit", () => openProjectDialog("edit", project)),
-          smallButton("Delete", () =>
+          taskActionButton("Details", "folder-open", () => openTaskDrawer(project), "secondary small"),
+          taskActionButton("Edit", "edit-2", () => openProjectDialog("edit", project), "secondary small admin-only"),
+          taskActionButton("Delete", "trash-2", () =>
             askConfirm({
               title: `Delete project '${project.code}'?`,
               message: "This permanently deletes the project, all of its tasks, and their execution records. This cannot be undone.",
@@ -143,6 +150,7 @@ export async function loadTasks() {
                 await loadTasks();
               },
             }),
+            "danger small admin-only",
           ),
         ),
       ]),
@@ -267,7 +275,6 @@ async function loadProjectTasks() {
   try {
     const data = await api(`/admin/ai-tasks?${taskFilterParams().toString()}`);
     state.tasks = data.data;
-    el("aiTaskDrawerCount").textContent = `${data.total} task${data.total === 1 ? "" : "s"}`;
     fillTable(
       "aiTasksTable",
       state.tasks.map((task) => [
@@ -282,10 +289,12 @@ async function loadProjectTasks() {
         String(task.run_count),
         fmtTime(task.updated_at),
         wrapButtons(
-          plainButton("View", () => openTaskDetail(task.id)),
-          ...(task.status === 0 && !task.queued ? [smallButton("Queue", () => queueTask(task))] : []),
-          smallButton("Edit", () => openTaskDialog("edit", task)),
-          smallButton("Discard", () =>
+          taskActionButton("View", "eye", () => openTaskDetail(task.id), "secondary small"),
+          ...(task.status === 0 && !task.queued
+            ? [taskActionButton("Queue", "send", () => queueTask(task), "small admin-only")]
+            : []),
+          taskActionButton("Edit", "edit-2", () => openTaskDialog("edit", task), "secondary small admin-only"),
+          taskActionButton("Discard", "slash", () =>
             askConfirm({
               title: `Discard task '${task.prefix}'?`,
               message: "The task keeps its history but AI callbacks start returning 409.",
@@ -296,13 +305,30 @@ async function loadProjectTasks() {
                 await loadTasks();
               },
             }),
+            "danger small admin-only",
+          ),
+          taskActionButton("Delete", "trash-2", () =>
+            askConfirm({
+              title: `Delete task '${task.prefix}' permanently?`,
+              message: "This permanently removes the task and all of its records and execution history. A running execution must be cancelled first.",
+              confirmLabel: "Delete permanently",
+              action: async () => {
+                await api(`/admin/ai-tasks/${task.id}/delete`, { method: "DELETE" });
+                if (state.detail?.id === task.id) {
+                  closeDialog("aiTaskDetailDialog");
+                  state.detail = null;
+                }
+                await loadProjectTasks();
+                await loadTasks();
+              },
+            }),
+            "danger small admin-only",
           ),
         ),
       ]),
     );
   } catch (e) {
     fillTableMessage("aiTasksTable", `Failed to load: ${e.message}`, { error: true });
-    el("aiTaskDrawerCount").textContent = "";
   }
 }
 

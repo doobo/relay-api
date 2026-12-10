@@ -35,6 +35,60 @@ function configText(config) {
   return JSON.stringify(config || {}, null, 2);
 }
 
+function icon(name) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.classList.add("ai-icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#feather-${name}`);
+  svg.appendChild(use);
+  return svg;
+}
+
+function iconButton(label, iconName, onClick) {
+  const button = smallButton("", onClick, "secondary");
+  button.classList.add("executor-action-icon");
+  button.setAttribute("aria-label", label);
+  button.title = label;
+  button.appendChild(icon(iconName));
+  return button;
+}
+
+function addMenuIcon(button, iconName) {
+  button.classList.add("executor-menu-action");
+  button.prepend(icon(iconName));
+  return button;
+}
+
+function executorActions(executor) {
+  const more = document.createElement("details");
+  more.className = "executor-more";
+
+  const summary = document.createElement("summary");
+  summary.className = "secondary small admin-only executor-action-icon";
+  summary.setAttribute("aria-label", "More executor actions");
+  summary.title = "More executor actions";
+  summary.appendChild(icon("more-horizontal"));
+
+  const menu = document.createElement("span");
+  menu.className = "executor-more-menu";
+  menu.append(
+    addMenuIcon(smallButton(executor.enabled ? "Offline" : "Online", () => toggleExecutor(executor), "secondary"), "power"),
+    addMenuIcon(smallButton("Reset token", () => resetToken(executor), "secondary"), "refresh-cw"),
+    addMenuIcon(smallButton("Delete", () => deleteExecutor(executor), "danger"), "trash-2"),
+  );
+  more.append(summary, menu);
+  more.addEventListener("click", (event) => {
+    if (event.target.closest("button")) more.open = false;
+  });
+
+  const auth = iconButton("Auth", "key", () => showAuth(executor));
+  const edit = iconButton("Edit", "edit-2", () => openEdit(executor));
+  const actions = wrapButtons(auth, edit, more);
+  actions.classList.add("executor-actions");
+  return actions;
+}
+
 function dateToExpiry(value) {
   if (!value) return 0;
   const [year, month, day] = value.split("-").map(Number);
@@ -93,13 +147,7 @@ export async function loadExecutors() {
         statusBadge(executor),
         executor.current_task_id ? String(executor.current_task_id) : "-",
         executor.last_seen_at ? fmtTime(executor.last_seen_at) : "-",
-        wrapButtons(
-          smallButton("Auth", () => showAuth(executor)),
-          smallButton("Edit", () => openEdit(executor)),
-          smallButton(executor.enabled ? "Offline" : "Online", () => toggleExecutor(executor)),
-          smallButton("Reset token", () => resetToken(executor)),
-          smallButton("Delete", () => deleteExecutor(executor), "danger"),
-        ),
+        executorActions(executor),
       ]),
     );
     return state.executors;
@@ -111,8 +159,8 @@ export async function loadExecutors() {
 
 async function showAuth(executor) {
   try {
-    const path = el("aiEnrollmentPath").value.trim() || "/etc/relay-executor/executor.json";
-    const model = el("aiExecutorAuthModel").value.trim() || el("aiEnrollmentModel").value.trim();
+    const path = executor.config_path || "/etc/relay-executor/executor.json";
+    const model = executor.model || "";
     const params = new URLSearchParams({ path });
     if (model) params.set("model", model);
     const auth = await api(`/admin/ai-executors/${executor.id}/auth?${params.toString()}`);
@@ -178,6 +226,8 @@ function openEdit(executor) {
   form.elements.name.value = executor.name;
   form.elements.group.value = executor.group_name;
   form.elements.model.value = executor.model || "";
+  form.elements.expiresAt.value = expiryToDate(executor.expires_at);
+  form.elements.configPath.value = executor.config_path || "/etc/relay-executor/executor.json";
   form.elements.adapter.value = executor.adapter;
   form.elements.transport.value = executor.transport;
   form.elements.pollIntervalMs.value = String(executor.poll_interval_ms);
@@ -198,6 +248,8 @@ async function submitEdit(event) {
         name: form.elements.name.value.trim(),
         adapter: form.elements.adapter.value,
         model: form.elements.model.value.trim(),
+        expiresAt: dateToExpiry(form.elements.expiresAt.value),
+        configPath: form.elements.configPath.value.trim(),
         transport: form.elements.transport.value,
         pollIntervalMs: Number(form.elements.pollIntervalMs.value) || 5000,
         maxConcurrency: Number(form.elements.maxConcurrency.value) || 1,
