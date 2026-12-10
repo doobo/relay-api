@@ -17,5 +17,13 @@
     "agent": "build",
     "auto": true,
     "standalone": false
+  },
+  "codex": {
+    "bin": "codex",
+    "model": "",
+    "sandbox": "workspace-write",
+    "auto": true,
+    "bypass_sandbox": false,
+    "skip_git_repo_check": true
   }
 }

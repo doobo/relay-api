@@ -34,6 +34,7 @@ type Config struct {
 	InstanceID       string         `json:"instance_id"`
 	LogLevel         string         `json:"log_level"`
 	Opencode         OpencodeConfig `json:"opencode"`
+	Codex            CodexConfig    `json:"codex"`
 }
 
 type OpencodeConfig struct {
@@ -43,6 +44,26 @@ type OpencodeConfig struct {
 	Auto       *bool    `json:"auto"`
 	Standalone bool     `json:"standalone"`
 	ExtraArgs  []string `json:"extra_args"`
+}
+
+// CodexConfig configures the codex adapter (OpenAI Codex CLI).
+type CodexConfig struct {
+	Bin string `json:"bin"`
+	// Model overrides the top-level model for codex; when empty, the
+	// top-level model is reused (and if that is empty too, the Codex CLI
+	// default model applies).
+	Model string `json:"model"`
+	// Sandbox is the workspace policy for new threads:
+	// read-only, workspace-write (default) or danger-full-access.
+	Sandbox string `json:"sandbox"`
+	// Auto disables approval prompts (-a never); it defaults to true.
+	Auto *bool `json:"auto"`
+	// BypassSandbox maps to --dangerously-bypass-approvals-and-sandbox and
+	// is intended only for externally isolated environments.
+	BypassSandbox bool `json:"bypass_sandbox"`
+	// SkipGitRepoCheck allows working outside a Git repository (default true).
+	SkipGitRepoCheck *bool    `json:"skip_git_repo_check"`
+	ExtraArgs        []string `json:"extra_args"`
 }
 
 // State is persisted locally after auto-registration.
@@ -72,6 +93,7 @@ func DefaultConfig() Config {
 		LogLevel:       "info",
 		StateFile:      defaultStateFile(),
 		Opencode:       OpencodeConfig{Bin: "opencode"},
+		Codex:          CodexConfig{Bin: "codex", Sandbox: "workspace-write"},
 	}
 }
 
@@ -99,6 +121,11 @@ func Load(path string) (Config, error) {
 	applyEnv(&cfg)
 	if cfg.Model != "" {
 		cfg.Opencode.Model = cfg.Model
+		// The top-level model is shared: when codex.model is not set
+		// explicitly, codex uses the same value.
+		if cfg.Codex.Model == "" {
+			cfg.Codex.Model = cfg.Model
+		}
 	}
 	if cfg.PollIntervalText != "" {
 		if d, err := time.ParseDuration(cfg.PollIntervalText); err == nil {
@@ -154,6 +181,22 @@ func applyEnv(cfg *Config) {
 	set("OPENCODE_BIN", &cfg.Opencode.Bin)
 	set("OPENCODE_MODEL", &cfg.Opencode.Model)
 	set("OPENCODE_AGENT", &cfg.Opencode.Agent)
+	set("CODEX_BIN", &cfg.Codex.Bin)
+	set("CODEX_MODEL", &cfg.Codex.Model)
+	set("CODEX_SANDBOX", &cfg.Codex.Sandbox)
+}
+
+// AdapterModel returns the model reported to (and used with) the configured
+// adapter. The top-level "model" key is shared by both adapters; an explicit
+// opencode.model / codex.model overrides it for that adapter.
+func (c Config) AdapterModel() string {
+	if strings.EqualFold(c.Adapter, "codex") {
+		if c.Codex.Model != "" {
+			return c.Codex.Model
+		}
+		return c.Model
+	}
+	return c.Opencode.Model
 }
 
 // Validate checks the fields needed before connecting.

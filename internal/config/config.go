@@ -241,7 +241,7 @@ func Load() Config {
 		AIExecutorEnrollToken:       strings.TrimSpace(os.Getenv("AI_EXECUTOR_ENROLL_TOKEN")),
 		AIExecutorEnrollExpiresAt:   int64(nonNegativeIntEnv("AI_EXECUTOR_ENROLL_EXPIRES_AT", 0)),
 		AIExecutorRegisterRateLimit: nonNegativeIntEnv("AI_EXECUTOR_REGISTER_RATE_LIMIT", 10),
-		AIExecutorAllowedAdapters:   splitPrefixes(getenv("AI_EXECUTOR_ALLOWED_ADAPTERS", "opencode")),
+		AIExecutorAllowedAdapters:   splitPrefixes(getenv("AI_EXECUTOR_ALLOWED_ADAPTERS", "opencode,codex")),
 		AIExecutorDefaultModel:      strings.TrimSpace(os.Getenv("AI_EXECUTOR_DEFAULT_MODEL")),
 		AIExecutorLeaseSec:          intEnv("AI_EXECUTOR_LEASE_SEC", 120),
 		AIExecutorHeartbeatSec:      intEnv("AI_EXECUTOR_HEARTBEAT_SEC", 30),

@@ -17,7 +17,7 @@ OpenAI 兼容的 API 中转网关，后端使用 Go 实现，前端管理界面�
 - 全局 IP 黑白名单：支持 IPv4/IPv6 单地址与 CIDR 网段，设置页保存后立即生效，回环地址始终放行
 - 审计与用量落库，按 `LOG_RETENTION_DAYS` 每日定时清理；用量日志记录调用方 IP（兼容 `CF-Connecting-IP`），可点开详情查看客户端与上游请求头（敏感头打码）
 - AI 任务平台：按项目下发任务、生成执行提示语、任务 token 回传执行结果/评论/分数，并支持其它 AI 用同一任务 token 验证结果
-- AI 执行器：独立 `relay-executor` 自动注册，支持 HTTP/2 SSE、WebSocket、HTTP 轮询，调用 `opencode run` 并续接 session；任务可指定分组/执行器，失败进入 `4 - failed`
+- AI 执行器：独立 `relay-executor` 自动注册，支持 HTTP/2 SSE、WebSocket、HTTP 轮询，调用 `opencode run` 或 `codex exec` 并续接 session；任务可指定分组/执行器，失败进入 `4 - failed`
 - 单端口 HTTP/1.1 + h2c，`SIGINT`/`SIGTERM` 优雅退出
 
 ### Provider 类型
@@ -189,7 +189,13 @@ make build-executor
 - `enrollment_token` / `enrollment_token_file`：首次注册用；之后使用 state file 中的 `aex_` token。
 - `group`：执行器分组，默认 `default`；只允许 `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`。修改分组必须修改配置并重启执行器。
 - `transport`：`h2`（默认，SSE over h2/h2c）、`websocket` 或 `poll`；`poll_interval` 默认 `5s`。
-- `model` / `opencode.model`：执行模型，例如 `relay_proxy/deepseek-v4.1-flash-new`。也可以命令行传 `--model` 或环境变量 `RELAY_MODEL` / `OPENCODE_MODEL`；留空会使用 OpenCode 默认模型（免费模型可能有额度限制）。
+- `adapter`：`opencode`（默认）或 `codex`。Codex 适配器执行 `codex exec --json`，用 `codex exec resume <session>` 续接；会话 ID 取自 `thread.started` 事件。
+- `model` / `opencode.model`：执行模型，opencode 与 codex 共用，例如 `relay_proxy/deepseek-v4.1-flash-new` 或 `gpt-6-luna`。也可以命令行传 `--model` 或环境变量 `RELAY_MODEL` / `OPENCODE_MODEL`；留空时 opencode 使用默认模型（免费模型可能有额度限制），codex 使用 `~/.codex/config.toml` 的默认模型。
+- `codex.model`：可选，单独覆盖 codex 的模型（优先级高于顶层 `model`）；也可用 `CODEX_MODEL` 或命令行 `--model` 覆盖。
+- `codex.sandbox`：新会话的沙箱策略，`read-only` / `workspace-write`（默认）/ `danger-full-access`。
+- `codex.auto`：默认 `true`，等价于 `codex -a never exec`，不弹审批；设为 `false` 时空闲的非交互执行会拒绝审批请求，只适合只读任务。
+- `codex.bypass_sandbox`：默认 `false`；设为 `true` 时使用 `--dangerously-bypass-approvals-and-sandbox`，仅限已外部隔离的环境。
+- `codex.skip_git_repo_check`：默认 `true`，允许在非 Git 目录工作。
 - `opencode.auto`：默认 `true`，对应 `opencode run --auto`；可设为 `false` 关闭自动批准。
 - `workdir_root`：只允许执行该目录下的项目。
 
@@ -208,7 +214,7 @@ make build-executor
 | `AI_EXECUTOR_ENROLL_TOKEN` | 空 | 覆盖自动生成的 enrollment token |
 | `AI_EXECUTOR_ENROLL_EXPIRES_AT` | `0` | 环境变量 enrollment token 的过期时间（epoch ms，0=永久） |
 | `AI_EXECUTOR_REGISTER_RATE_LIMIT` | `10` | 单 IP 每分钟注册次数 |
-| `AI_EXECUTOR_ALLOWED_ADAPTERS` | `opencode` | 自动注册允许的 adapter，逗号分隔 |
+| `AI_EXECUTOR_ALLOWED_ADAPTERS` | `opencode,codex` | 自动注册允许的 adapter，逗号分隔 |
 | `AI_EXECUTOR_DEFAULT_MODEL` | 空 | 生成执行器授权配置时写入的默认模型，例如 `relay_proxy/deepseek-v4.1-flash-new` |
 | `AI_EXECUTOR_LEASE_SEC` | `120` | 任务租约时长 |
 | `AI_EXECUTOR_HEARTBEAT_SEC` | `30` | 心跳间隔 |
@@ -220,7 +226,7 @@ make build-executor
 | `AI_EXECUTOR_OUTPUT_TAIL_KB` | `16` | 保存的输出摘要大小 |
 | `AI_EXECUTOR_SSE_PING_SEC` | `15` | SSE ping 间隔 |
 
-> 执行器会在宿主机运行 `opencode`，请使用专用低权限用户/容器，限制 `workdir_root`；`--auto` 默认开启，未隔离环境建议在执行器配置中关闭。
+> 执行器会在宿主机运行 `opencode` / `codex`，请使用专用低权限用户/容器，限制 `workdir_root`；两者的自动批准默认开启（`opencode --auto`、`codex -a never`），未隔离环境建议在执行器配置中关闭，Codex 还应保持 `workspace-write` 或 `read-only` 沙箱。
 
 ## Provider 自定义 Header 与会话标识
 

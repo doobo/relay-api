@@ -47,7 +47,20 @@ func newAdapter(cfg Config) (adapter.Adapter, error) {
 		}
 		return engine, nil
 	case "codex":
-		return adapter.Codex{}, nil
+		auto := true
+		if cfg.Codex.Auto != nil {
+			auto = *cfg.Codex.Auto
+		}
+		skipGit := true
+		if cfg.Codex.SkipGitRepoCheck != nil {
+			skipGit = *cfg.Codex.SkipGitRepoCheck
+		}
+		engine := adapter.NewCodex(cfg.Codex.Bin, cfg.AdapterModel(), cfg.Codex.Sandbox,
+			auto, cfg.Codex.BypassSandbox, skipGit, cfg.Codex.ExtraArgs, cfg.WorkdirRoot)
+		if err := engine.Validate(); err != nil {
+			return nil, err
+		}
+		return engine, nil
 	default:
 		return nil, fmt.Errorf("unknown adapter %q", cfg.Adapter)
 	}
@@ -87,7 +100,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		}
 		response, err := r.client.Register(ctx, r.cfg.EnrollmentToken, RegisterRequest{
 			InstanceID: r.state.InstanceID, Name: r.cfg.Name, Group: r.cfg.Group,
-			Adapter: r.cfg.Adapter, Model: r.cfg.Opencode.Model, Transport: r.cfg.Transport, Version: Version,
+			Adapter: r.cfg.Adapter, Model: r.cfg.AdapterModel(), Transport: r.cfg.Transport, Version: Version,
 			Hostname: hostname(), MaxConcurrency: r.cfg.MaxConcurrency,
 		})
 		if err != nil {
@@ -116,7 +129,7 @@ func (r *Runner) Run(ctx context.Context) error {
 	}
 	if hello, err := r.client.Hello(ctx, HelloRequest{
 		Version: Version, Hostname: hostname(), Group: r.cfg.Group,
-		Adapter: r.cfg.Adapter, Model: r.cfg.Opencode.Model, Transport: r.cfg.Transport, MaxConcurrency: r.cfg.MaxConcurrency,
+		Adapter: r.cfg.Adapter, Model: r.cfg.AdapterModel(), Transport: r.cfg.Transport, MaxConcurrency: r.cfg.MaxConcurrency,
 	}); err != nil {
 		return fmt.Errorf("hello: %w", err)
 	} else {
@@ -128,7 +141,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		r.state.Group = r.cfg.Group
 		_ = SaveState(r.cfg.StateFile, r.state)
 		slog.Info("executor started", "executor_id", hello.ExecutorID, "group", r.cfg.Group,
-			"transport", r.cfg.Transport, "model", r.cfg.Opencode.Model,
+			"transport", r.cfg.Transport, "model", r.cfg.AdapterModel(),
 			"heartbeat", r.cfg.Heartbeat.String())
 	}
 	if r.once {
