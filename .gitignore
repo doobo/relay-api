@@ -10,6 +10,11 @@
 # Local environment overrides.
 .env
 
+# Executor local config and runtime state (contains aex_ tokens).
+/executor.json
+/state.json
+/relay-executor-state.json
+
 # Go build/test artifacts.
 *.test
 *.out
