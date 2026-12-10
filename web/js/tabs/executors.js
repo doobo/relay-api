@@ -35,6 +35,25 @@ function configText(config) {
   return JSON.stringify(config || {}, null, 2);
 }
 
+async function loadExecutorAdapters() {
+  const data = await api("/admin/ai-executors/adapters");
+  const adapters = Array.isArray(data.data) ? data.data : [];
+  if (adapters.length === 0) throw new Error("No executor adapters are enabled");
+  return adapters;
+}
+
+function setAdapterOptions(select, adapters, selected = "") {
+  const options = [...adapters];
+  if (selected && !options.includes(selected)) options.unshift(selected);
+  select.replaceChildren(...options.map((adapter) => {
+    const option = document.createElement("option");
+    option.value = adapter;
+    option.textContent = adapter;
+    return option;
+  }));
+  select.value = selected || (options.includes("opencode") ? "opencode" : options[0]);
+}
+
 function icon(name) {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.classList.add("ai-icon");
@@ -173,11 +192,18 @@ async function showAuth(executor) {
   }
 }
 
-function openCreateExecutor() {
+async function openCreateExecutor() {
+  let adapters;
+  try {
+    adapters = await loadExecutorAdapters();
+  } catch (e) {
+    notifyError(e.message);
+    return;
+  }
   const form = el("aiExecutorCreateForm");
   form.reset();
   form.elements.group.value = "default";
-  form.elements.adapter.value = "opencode";
+  setAdapterOptions(form.elements.adapter, adapters);
   form.elements.transport.value = "h2";
   form.elements.pollIntervalMs.value = "5000";
   form.elements.maxConcurrency.value = "1";
@@ -218,7 +244,14 @@ async function submitCreateExecutor(event) {
   }
 }
 
-function openEdit(executor) {
+async function openEdit(executor) {
+  let adapters;
+  try {
+    adapters = await loadExecutorAdapters();
+  } catch (e) {
+    notifyError(e.message);
+    return;
+  }
   const form = el("aiExecutorForm");
   form.reset();
   form.dataset.id = String(executor.id);
@@ -229,7 +262,7 @@ function openEdit(executor) {
   form.elements.expiresAt.value = expiryToDate(executor.expires_at);
   form.elements.configPath.value = executor.config_path || "/etc/relay-executor/executor.json";
   form.elements.stateFile.value = executor.state_file || "/var/lib/relay-executor/state.json";
-  form.elements.adapter.value = executor.adapter;
+  setAdapterOptions(form.elements.adapter, adapters, executor.adapter);
   form.elements.transport.value = executor.transport;
   form.elements.pollIntervalMs.value = String(executor.poll_interval_ms);
   form.elements.maxConcurrency.value = String(executor.max_concurrency);

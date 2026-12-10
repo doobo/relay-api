@@ -193,15 +193,7 @@ func (h *AIExecutorAPI) enrollmentTokenState(raw string) (valid, expired bool) {
 }
 
 func (h *AIExecutorAPI) allowedAdapter(adapter string) bool {
-	if len(h.cfg.AIExecutorAllowedAdapters) == 0 {
-		return adapter == "opencode"
-	}
-	for _, allowed := range h.cfg.AIExecutorAllowedAdapters {
-		if allowed == adapter {
-			return true
-		}
-	}
-	return false
+	return executorAdapterAllowed(h.cfg, adapter)
 }
 
 func (h *AIExecutorAPI) hello(w http.ResponseWriter, r *http.Request) {

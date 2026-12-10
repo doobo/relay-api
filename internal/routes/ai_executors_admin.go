@@ -27,6 +27,7 @@ func NewAIExecutorAdmin(secrets *util.SecretBox, cfg config.Config, hub *executo
 
 func (h *AIExecutorAdmin) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/ai-executors", h.executors)
+	mux.HandleFunc("/admin/ai-executors/adapters", h.executorAdapters)
 	mux.HandleFunc("/admin/ai-executors/enrollment", h.enrollment)
 	mux.HandleFunc("/admin/ai-executors/enrollment/rotate", h.enrollmentRotate)
 	mux.HandleFunc("/admin/ai-executors/{id}", h.executorByID)
@@ -34,6 +35,43 @@ func (h *AIExecutorAdmin) Register(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/ai-executors/{id}/offline", h.executorOffline)
 	mux.HandleFunc("/admin/ai-executors/{id}/online", h.executorOnline)
 	mux.HandleFunc("/admin/ai-executors/{id}/auth", h.executorAuth)
+}
+
+func (h *AIExecutorAdmin) executorAdapters(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		methodNotAllowed(w, "GET")
+		return
+	}
+	httperr.WriteJSON(w, http.StatusOK, map[string][]string{"data": configuredExecutorAdapters(h.cfg)})
+}
+
+func configuredExecutorAdapters(cfg config.Config) []string {
+	if len(cfg.AIExecutorAllowedAdapters) == 0 {
+		return []string{"opencode"}
+	}
+	data := make([]string, 0, len(cfg.AIExecutorAllowedAdapters))
+	seen := make(map[string]struct{}, len(cfg.AIExecutorAllowedAdapters))
+	for _, adapter := range cfg.AIExecutorAllowedAdapters {
+		adapter = strings.TrimSpace(adapter)
+		if adapter == "" {
+			continue
+		}
+		if _, ok := seen[adapter]; ok {
+			continue
+		}
+		seen[adapter] = struct{}{}
+		data = append(data, adapter)
+	}
+	return data
+}
+
+func executorAdapterAllowed(cfg config.Config, adapter string) bool {
+	for _, allowed := range configuredExecutorAdapters(cfg) {
+		if allowed == adapter {
+			return true
+		}
+	}
+	return false
 }
 
 type aiExecutorDTO struct {
@@ -139,6 +177,10 @@ func (h *AIExecutorAdmin) createExecutor(w http.ResponseWriter, r *http.Request)
 	adapter := strings.TrimSpace(body.Adapter)
 	if adapter == "" {
 		adapter = "opencode"
+	}
+	if !executorAdapterAllowed(h.cfg, adapter) {
+		invalidRequest(w, "adapter is not enabled by AI_EXECUTOR_ALLOWED_ADAPTERS")
+		return
 	}
 	transport := strings.TrimSpace(body.Transport)
 	if transport == "" {
