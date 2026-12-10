@@ -228,6 +228,7 @@ function openEdit(executor) {
   form.elements.model.value = executor.model || "";
   form.elements.expiresAt.value = expiryToDate(executor.expires_at);
   form.elements.configPath.value = executor.config_path || "/etc/relay-executor/executor.json";
+  form.elements.stateFile.value = executor.state_file || "/var/lib/relay-executor/state.json";
   form.elements.adapter.value = executor.adapter;
   form.elements.transport.value = executor.transport;
   form.elements.pollIntervalMs.value = String(executor.poll_interval_ms);
@@ -246,10 +247,12 @@ async function submitEdit(event) {
       method: "PUT",
       body: JSON.stringify({
         name: form.elements.name.value.trim(),
+        group: form.elements.group.value.trim(),
         adapter: form.elements.adapter.value,
         model: form.elements.model.value.trim(),
         expiresAt: dateToExpiry(form.elements.expiresAt.value),
         configPath: form.elements.configPath.value.trim(),
+        stateFile: form.elements.stateFile.value.trim(),
         transport: form.elements.transport.value,
         pollIntervalMs: Number(form.elements.pollIntervalMs.value) || 5000,
         maxConcurrency: Number(form.elements.maxConcurrency.value) || 1,

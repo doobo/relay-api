@@ -1079,11 +1079,14 @@
     <form id="aiExecutorForm" class="dialog-form" data-id="">
       <div class="dialog-body">
         <label class="field"><span>Name</span><input name="name" required></label>
-        <label class="field"><span>Group (read-only; change with --group + restart)</span><input name="group" readonly></label>
         <label class="field"><span>Model</span><input name="model" placeholder="relay_proxy/deepseek-v4.1-flash-new"></label>
         <div class="field-grid">
           <label class="field"><span>Expires (blank = never)</span><input name="expiresAt" type="date"></label>
           <label class="field"><span>Local config path</span><input name="configPath" value="/etc/relay-executor/executor.json"></label>
+        </div>
+        <div class="field-grid">
+          <label class="field"><span>Group (restart executor to apply)</span><input name="group" required maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,31}"></label>
+          <label class="field"><span>Local state file</span><input name="stateFile" value="/var/lib/relay-executor/state.json"></label>
         </div>
         <div class="field-grid">
           <label class="field"><span>Adapter</span><select name="adapter"><option value="opencode">opencode</option></select></label>

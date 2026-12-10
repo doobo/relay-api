@@ -43,6 +43,7 @@ type aiExecutorDTO struct {
 	Adapter           string  `json:"adapter"`
 	Model             string  `json:"model"`
 	ConfigPath        string  `json:"config_path"`
+	StateFile         string  `json:"state_file"`
 	ExpiresAt         int64   `json:"expires_at"`
 	Transport         string  `json:"transport"`
 	PollIntervalMs    int     `json:"poll_interval_ms"`
@@ -79,7 +80,7 @@ func (h *AIExecutorAdmin) toDTO(status db.AIExecutorStatus, now int64) aiExecuto
 	}
 	return aiExecutorDTO{
 		ID: row.ID, Name: row.Name, GroupName: row.GroupName, Adapter: row.Adapter,
-		Model: row.Model, ConfigPath: row.ConfigPath, ExpiresAt: row.TokenExpiresAt,
+		Model: row.Model, ConfigPath: row.ConfigPath, StateFile: row.StateFile, ExpiresAt: row.TokenExpiresAt,
 		Transport: row.Transport, PollIntervalMs: row.PollIntervalMs,
 		MaxConcurrency: row.MaxConcurrency, Enabled: boolInt(row.Enabled),
 		Online: online, Busy: status.RunningExecutions > 0, Status: state,
@@ -238,9 +239,11 @@ func (h *AIExecutorAdmin) executorByID(w http.ResponseWriter, r *http.Request) {
 func (h *AIExecutorAdmin) updateExecutor(w http.ResponseWriter, r *http.Request, id int64) {
 	var body struct {
 		Name           *string `json:"name"`
+		Group          *string `json:"group"`
 		Adapter        *string `json:"adapter"`
 		Model          *string `json:"model"`
 		ConfigPath     *string `json:"configPath"`
+		StateFile      *string `json:"stateFile"`
 		ExpiresAt      *int64  `json:"expiresAt"`
 		Transport      *string `json:"transport"`
 		PollIntervalMs *int    `json:"pollIntervalMs"`
@@ -253,6 +256,14 @@ func (h *AIExecutorAdmin) updateExecutor(w http.ResponseWriter, r *http.Request,
 	if body.Name != nil && strings.TrimSpace(*body.Name) == "" {
 		invalidRequest(w, "name must not be empty")
 		return
+	}
+	if body.Group != nil {
+		group, ok := normalizeExecutorGroup(*body.Group)
+		if !ok {
+			invalidRequest(w, "group must match [A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+			return
+		}
+		body.Group = &group
 	}
 	if body.Transport != nil {
 		switch *body.Transport {
@@ -271,12 +282,20 @@ func (h *AIExecutorAdmin) updateExecutor(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	if body.ConfigPath != nil {
-		path := strings.TrimSpace(*body.ConfigPath)
-		if path == "" || len(path) > 4096 || strings.ContainsRune(path, '\x00') {
+		path, ok := validateExecutorLocalPath(*body.ConfigPath)
+		if !ok {
 			invalidRequest(w, "configPath must be a non-empty path shorter than 4096 characters")
 			return
 		}
 		body.ConfigPath = &path
+	}
+	if body.StateFile != nil {
+		path, ok := validateExecutorLocalPath(*body.StateFile)
+		if !ok {
+			invalidRequest(w, "stateFile must be a non-empty path shorter than 4096 characters")
+			return
+		}
+		body.StateFile = &path
 	}
 	if body.ExpiresAt != nil && *body.ExpiresAt < 0 {
 		invalidRequest(w, "expiresAt must be zero (never) or a future timestamp")
@@ -287,8 +306,9 @@ func (h *AIExecutorAdmin) updateExecutor(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	executor, err := db.UpdateAIExecutor(id, db.AIExecutorPatch{
-		Name: body.Name, Adapter: body.Adapter, Model: body.Model,
-		ConfigPath: body.ConfigPath, TokenExpiresAt: body.ExpiresAt, Transport: body.Transport,
+		Name: body.Name, GroupName: body.Group, Adapter: body.Adapter, Model: body.Model,
+		ConfigPath: body.ConfigPath, StateFile: body.StateFile,
+		TokenExpiresAt: body.ExpiresAt, Transport: body.Transport,
 		PollIntervalMs: body.PollIntervalMs, MaxConcurrency: body.MaxConcurrency,
 		Enabled: body.Enabled,
 	})
@@ -546,11 +566,12 @@ func (h *AIExecutorAdmin) authPayload(r *http.Request, executor db.AIExecutorRow
 		"model":           model,
 		"poll_interval":   strconv.Itoa(executor.PollIntervalMs) + "ms",
 		"max_concurrency": executor.MaxConcurrency,
-		"state_file":      "/var/lib/relay-executor/state.json",
+		"state_file":      executor.StateFile,
 	}
 	inline := "relay-executor serve --server " + h.publicBaseURL(r) +
 		" --token " + token + " --name " + executor.Name + " --group " + executor.GroupName +
-		" --adapter " + executor.Adapter + " --transport " + executor.Transport
+		" --adapter " + executor.Adapter + " --transport " + executor.Transport +
+		" --state-file " + shellQuote(executor.StateFile)
 	if model != "" {
 		inline += " --model " + model
 	}
@@ -561,6 +582,11 @@ func (h *AIExecutorAdmin) authPayload(r *http.Request, executor db.AIExecutorRow
 		"config":         cfg,
 		"inline_command": inline,
 	}
+}
+
+func validateExecutorLocalPath(value string) (string, bool) {
+	path := strings.TrimSpace(value)
+	return path, path != "" && len(path) <= 4096 && !strings.ContainsRune(path, '\x00')
 }
 
 func (h *AIExecutorAdmin) executorConfigForEnrollment(baseURL, token, model string) map[string]any {

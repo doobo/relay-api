@@ -294,36 +294,41 @@ async function loadProjectTasks() {
             ? [taskActionButton("Queue", "send", () => queueTask(task), "small admin-only")]
             : []),
           taskActionButton("Edit", "edit-2", () => openTaskDialog("edit", task), "secondary small admin-only"),
-          taskActionButton("Discard", "slash", () =>
-            askConfirm({
-              title: `Discard task '${task.prefix}'?`,
-              message: "The task keeps its history but AI callbacks start returning 409.",
-              confirmLabel: "Discard",
-              action: async () => {
-                await api(`/admin/ai-tasks/${task.id}`, { method: "DELETE" });
-                await loadProjectTasks();
-                await loadTasks();
-              },
-            }),
-            "danger small admin-only",
-          ),
-          taskActionButton("Delete", "trash-2", () =>
-            askConfirm({
-              title: `Delete task '${task.prefix}' permanently?`,
-              message: "This permanently removes the task and all of its records and execution history. A running execution must be cancelled first.",
-              confirmLabel: "Delete permanently",
-              action: async () => {
-                await api(`/admin/ai-tasks/${task.id}/delete`, { method: "DELETE" });
-                if (state.detail?.id === task.id) {
-                  closeDialog("aiTaskDetailDialog");
-                  state.detail = null;
-                }
-                await loadProjectTasks();
-                await loadTasks();
-              },
-            }),
-            "danger small admin-only",
-          ),
+          ...(task.status === 3
+            ? [
+                taskActionButton("Delete", "trash-2", () =>
+                  askConfirm({
+                    title: `Delete task '${task.prefix}' permanently?`,
+                    message: "This permanently removes the task and all of its records and execution history. A running execution must be cancelled first.",
+                    confirmLabel: "Delete permanently",
+                    action: async () => {
+                      await api(`/admin/ai-tasks/${task.id}/delete`, { method: "DELETE" });
+                      if (state.detail?.id === task.id) {
+                        closeDialog("aiTaskDetailDialog");
+                        state.detail = null;
+                      }
+                      await loadProjectTasks();
+                      await loadTasks();
+                    },
+                  }),
+                  "danger small admin-only",
+                ),
+              ]
+            : [
+                taskActionButton("Discard", "slash", () =>
+                  askConfirm({
+                    title: `Discard task '${task.prefix}'?`,
+                    message: "The task keeps its history but AI callbacks start returning 409.",
+                    confirmLabel: "Discard",
+                    action: async () => {
+                      await api(`/admin/ai-tasks/${task.id}`, { method: "DELETE" });
+                      await loadProjectTasks();
+                      await loadTasks();
+                    },
+                  }),
+                  "danger small admin-only",
+                ),
+              ]),
         ),
       ]),
     );

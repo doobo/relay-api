@@ -30,16 +30,20 @@ func queueTestTask(t *testing.T, id int64) {
 	}
 }
 
-func TestUpdateAIExecutorExpiryModelAndConfigPath(t *testing.T) {
+func TestUpdateAIExecutorSettings(t *testing.T) {
 	openAITaskTestDB(t)
 	executor := newTestExecutor(t, "editable", "default")
 	expiresAt := time.Now().Add(24 * time.Hour).UnixMilli()
+	group := "gpu-workers"
 	model := "relay_proxy/test-model"
 	configPath := "/tmp/custom executor.json"
+	stateFile := "/tmp/custom executor-state.json"
 	updated, err := UpdateAIExecutor(executor.ID, AIExecutorPatch{
+		GroupName:      &group,
 		TokenExpiresAt: &expiresAt,
 		Model:          &model,
 		ConfigPath:     &configPath,
+		StateFile:      &stateFile,
 	})
 	if err != nil {
 		t.Fatalf("update executor: %v", err)
@@ -47,8 +51,8 @@ func TestUpdateAIExecutorExpiryModelAndConfigPath(t *testing.T) {
 	if updated == nil {
 		t.Fatal("updated executor is nil")
 	}
-	if updated.TokenExpiresAt != expiresAt || updated.Model != model || updated.ConfigPath != configPath {
-		t.Fatalf("updated fields = expiry %d, model %q, config path %q", updated.TokenExpiresAt, updated.Model, updated.ConfigPath)
+	if updated.GroupName != group || updated.TokenExpiresAt != expiresAt || updated.Model != model || updated.ConfigPath != configPath || updated.StateFile != stateFile {
+		t.Fatalf("updated fields = group %q, expiry %d, model %q, config path %q, state file %q", updated.GroupName, updated.TokenExpiresAt, updated.Model, updated.ConfigPath, updated.StateFile)
 	}
 }
 
