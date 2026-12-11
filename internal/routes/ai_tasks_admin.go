@@ -951,8 +951,34 @@ func (h *AITaskAdmin) taskQueue(w http.ResponseWriter, r *http.Request) {
 		invalidRequest(w, "only init tasks can be queued")
 		return
 	}
+	patch := db.AITaskPatch{}
+	// The detail view renders the generated prompt in an editable box. When it
+	// has content, the admin expects exactly that text to be dispatched, so the
+	// queue call carries it as a one-shot encrypted override.
+	if r.ContentLength != 0 {
+		var body struct {
+			Prompt *string `json:"prompt"`
+		}
+		fields, ok := decodeBody(w, r, &body)
+		if !ok {
+			return
+		}
+		if fieldPresent(fields, "prompt") {
+			prompt := strings.TrimSpace(derefString(body.Prompt))
+			patch.PromptOverrideEncSet = true
+			if prompt != "" {
+				enc, err := h.secrets.Encrypt(prompt)
+				if err != nil {
+					internalError(w, "encrypt ai task prompt", err)
+					return
+				}
+				patch.PromptOverrideEnc = &enc
+			}
+		}
+	}
 	queued := true
-	updated, err := db.UpdateAITask(id, db.AITaskPatch{Queued: &queued})
+	patch.Queued = &queued
+	updated, err := db.UpdateAITask(id, patch)
 	if err != nil {
 		internalError(w, "queue ai task", err)
 		return

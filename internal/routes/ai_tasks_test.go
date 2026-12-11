@@ -231,6 +231,65 @@ func TestAITaskAICannotReopenAndAuthRequired(t *testing.T) {
 	}
 }
 
+func TestAITaskQueueStoresEncryptedPromptOverride(t *testing.T) {
+	harness := newAITaskHarness(t)
+
+	recorder := harness.call(t, http.MethodPost, "/admin/ai-projects", "test-admin",
+		`{"code":"ai-dev","name":"AI Dev","workdir":"/srv/ai-dev","enabled":true}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create project status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var project aiProjectDTO
+	decodeInto(t, recorder, &project)
+
+	recorder = harness.call(t, http.MethodPost, "/admin/ai-tasks", "test-admin",
+		`{"projectId":`+strconv.FormatInt(project.ID, 10)+`,"title":"Fix login","content":"Fix the timeout"}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create task status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var created struct {
+		Task aiTaskDTO `json:"task"`
+	}
+	decodeInto(t, recorder, &created)
+
+	const custom = "Run only the login smoke test."
+	recorder = harness.call(t, http.MethodPost,
+		"/admin/ai-tasks/"+strconv.FormatInt(created.Task.ID, 10)+"/queue", "test-admin",
+		`{"prompt":"`+custom+`"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("queue status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	queued, err := db.GetAITask(created.Task.ID)
+	if err != nil || queued == nil {
+		t.Fatalf("queued task: %+v, %v", queued, err)
+	}
+	if !queued.Queued {
+		t.Fatal("task was not queued")
+	}
+	if queued.PromptOverrideEnc == nil || strings.Contains(*queued.PromptOverrideEnc, custom) {
+		t.Fatalf("override was not encrypted: %v", queued.PromptOverrideEnc)
+	}
+	decrypted, err := harness.secrets.Decrypt(*queued.PromptOverrideEnc)
+	if err != nil || decrypted != custom {
+		t.Fatalf("decrypted override = %q, %v", decrypted, err)
+	}
+
+	// An explicitly empty prompt clears the override, so a later queue uses the
+	// generated prompt again.
+	recorder = harness.call(t, http.MethodPost,
+		"/admin/ai-tasks/"+strconv.FormatInt(created.Task.ID, 10)+"/queue", "test-admin", `{"prompt":""}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("queue clear status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	cleared, err := db.GetAITask(created.Task.ID)
+	if err != nil || cleared == nil {
+		t.Fatalf("cleared task: %+v, %v", cleared, err)
+	}
+	if cleared.PromptOverrideEnc != nil {
+		t.Fatalf("override was not cleared: %q", *cleared.PromptOverrideEnc)
+	}
+}
+
 func TestAITaskPromptValidationAndProjectDeleteCascade(t *testing.T) {
 	harness := newAITaskHarness(t)
 	recorder := harness.call(t, http.MethodPost, "/admin/ai-projects", "test-admin",

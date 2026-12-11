@@ -97,6 +97,10 @@ func scanAIExecution(row interface{ Scan(...any) error }) (*AITaskExecutionRow, 
 type ClaimedTask struct {
 	Task      AITaskRow
 	Execution AITaskExecutionRow
+	// PromptOverrideEnc is the one-shot prompt set by the admin queue action.
+	// It is cleared inside the claim transaction so it cannot leak into a
+	// later retry.
+	PromptOverrideEnc *string
 }
 
 // ClaimAITask atomically picks a task for an executor. claimHash is
@@ -146,9 +150,11 @@ func ClaimAITask(executor *AIExecutorRow, claimHash, adapter string, lease time.
 		if err != nil || task == nil {
 			return err
 		}
+		promptOverrideEnc := task.PromptOverrideEnc
 		result, err := tx.Exec(
 			`UPDATE ai_tasks SET status = ?, started_at = COALESCE(started_at, ?),
-			 updated_at = ?, executor_attempts = executor_attempts + 1
+			 updated_at = ?, executor_attempts = executor_attempts + 1,
+			 prompt_override_enc = NULL
 			 WHERE id = ? AND status = ? AND current_execution_id IS NULL`,
 			AITaskStatusRunning, now, now, taskID, AITaskStatusInit,
 		)
@@ -203,7 +209,7 @@ func ClaimAITask(executor *AIExecutorRow, claimHash, adapter string, lease time.
 		if err != nil {
 			return err
 		}
-		claimed = &ClaimedTask{Task: *task, Execution: *execution}
+		claimed = &ClaimedTask{Task: *task, Execution: *execution, PromptOverrideEnc: promptOverrideEnc}
 		return nil
 	})
 	if err != nil {

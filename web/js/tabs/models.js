@@ -1,7 +1,7 @@
 /** Models tab: aliases mapped onto providers. */
 
 import { api } from "../core/api.js";
-import { askConfirm, badge, closeDialog, delButton, el, fillTable, fillTableMessage, openDialog, smallButton, wrapButtons } from "../core/dom.js";
+import { askConfirm, badge, closeDialog, el, fillTable, fillTableMessage, iconButton, openDialog, wrapButtons } from "../core/dom.js";
 import { clearNotice, notifyError } from "../core/notice.js";
 import { cachedProviders, fetchProviders } from "./providers.js";
 
@@ -72,16 +72,20 @@ export async function loadModels() {
           m.upstream_model,
           badge(m.enabled ? "ON" : "OFF", m.enabled ? "on" : "off"),
           wrapButtons(
-            smallButton("Edit", () => openModelDialog("edit", m)),
-            delButton(() =>
-              askConfirm({
-                title: `Delete model alias '${m.name}'?`,
-                message: "Clients asking for this alias start getting a 404. This cannot be undone.",
-                action: async () => {
-                  await api(`/admin/models/${m.id}`, { method: "DELETE" });
-                  loadModels();
-                },
-              }),
+            iconButton("Edit model", "edit-2", () => openModelDialog("edit", m), { className: "secondary" }),
+            iconButton(
+              "Delete model",
+              "trash-2",
+              () =>
+                askConfirm({
+                  title: `Delete model alias '${m.name}'?`,
+                  message: "Clients asking for this alias start getting a 404. This cannot be undone.",
+                  action: async () => {
+                    await api(`/admin/models/${m.id}`, { method: "DELETE" });
+                    loadModels();
+                  },
+                }),
+              { className: "danger" },
             ),
           ),
         ];

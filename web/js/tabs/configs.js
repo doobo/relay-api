@@ -5,12 +5,11 @@ import {
   askConfirm,
   bindInfoPopover,
   closeDialog,
-  delButton,
   el,
   fillTable,
   fillTableMessage,
+  iconButton,
   openDialog,
-  smallButton,
   wrapButtons,
 } from "../core/dom.js";
 import { clearNotice, notifyError } from "../core/notice.js";
@@ -77,18 +76,22 @@ export async function loadConfigs() {
         cfg.stats.errors,
         cfg.api_key_masked || "(none)",
         wrapButtons(
-          smallButton("Edit", () => openConfigDialog("edit", cfg)),
-          delButton(() =>
-            askConfirm({
-              title: `Delete config '${cfg.name}'?`,
-              // The name may be a wildcard, so say where it was mounted rather
-              // than listing the paths it happened to match.
-              message: `Requests to /${cfg.route}/${cfg.name} stop being forwarded immediately. This cannot be undone.`,
-              action: async () => {
-                await api(`/admin/api-configs/${cfg.id}`, { method: "DELETE" });
-                loadConfigs();
-              },
-            }),
+          iconButton("Edit config", "edit-2", () => openConfigDialog("edit", cfg), { className: "secondary" }),
+          iconButton(
+            "Delete config",
+            "trash-2",
+            () =>
+              askConfirm({
+                title: `Delete config '${cfg.name}'?`,
+                // The name may be a wildcard, so say where it was mounted rather
+                // than listing the paths it happened to match.
+                message: `Requests to /${cfg.route}/${cfg.name} stop being forwarded immediately. This cannot be undone.`,
+                action: async () => {
+                  await api(`/admin/api-configs/${cfg.id}`, { method: "DELETE" });
+                  loadConfigs();
+                },
+              }),
+            { className: "danger" },
           ),
         ),
       ]),

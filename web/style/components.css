@@ -606,10 +606,8 @@ dialog legend {
     width: 100%;
   }
 
-  #aiTaskFilters #aiTaskFilterReset {
-    width: 36px;
-  }
-
+  #aiTaskFilters #aiTaskFilterSubmit,
+  #aiTaskFilters #aiTaskFilterReset,
   #aiTaskFilters #aiTaskDrawerCreate {
     width: 36px;
   }
@@ -708,13 +706,35 @@ dialog legend {
   #aiExecutorsTable .executor-more[open] .executor-more-menu {
     margin-left: -60px;
   }
+
+  /* The CRUD tabs use the same compact icon-only row actions as the AI task
+     tables, so their action columns stay narrow and readable. */
+  #providersTable .icon-action,
+  #modelsTable .icon-action,
+  #keysTable .icon-action,
+  #configsTable .icon-action,
+  #usageTable .icon-action {
+    width: 28px;
+    height: 28px;
+    min-height: 28px;
+  }
+
+  #providersTable .row-actions,
+  #modelsTable .row-actions,
+  #keysTable .row-actions,
+  #configsTable .row-actions,
+  #usageTable .row-actions {
+    flex-wrap: nowrap;
+    gap: 4px;
+  }
 }
 
 /* Icon-only row actions. Executor actions reuse the task action sizing so the
    two tables read as the same control; the media queries below only move the
    two together. */
 .executor-action-icon,
-.task-action-icon {
+.task-action-icon,
+.icon-action {
   display: inline-flex;
   flex: 0 0 auto;
   width: 36px;
@@ -1236,6 +1256,35 @@ dialog h4 {
   resize: vertical;
 }
 
+/* Heading row with an inline action, e.g. "Last result" plus its copy icon. */
+.task-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.task-section-head h4 {
+  margin: 0;
+}
+
+/* Read-only output: resizable so a long executor response can be expanded
+   without leaving the task dialog. */
+.result-preview {
+  width: 100%;
+  min-height: 84px;
+  padding: 10px;
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
 .run-list {
   display: flex;
   flex-direction: column;
@@ -1416,8 +1465,10 @@ dialog.ai-task-detail.is-fullscreen {
   box-shadow: none;
 }
 
-html[data-role="user"] #aiTaskDetailActions {
-  display: none;
+/* Read-only accounts still get the refresh control; only the mutating actions
+   inside the footer are hidden (the global .admin-only rule does that). */
+html[data-role="user"] #aiTaskDetailActions > .admin-only {
+  display: none !important;
 }
 
 @media (max-width: 720px) {
@@ -1515,7 +1566,8 @@ html[data-role="user"] #aiTaskDetailActions {
     min-height: 40px;
   }
 
-  .task-action-icon {
+  .task-action-icon,
+  .icon-action {
     width: 40px;
     height: 40px;
     min-height: 40px;
@@ -1530,7 +1582,7 @@ html[data-role="user"] #aiTaskDetailActions {
      row rather than becoming four full-width controls. */
   #aiTaskFilters {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) 42px 42px;
+    grid-template-columns: minmax(0, 1fr) 42px 42px 42px;
     align-items: stretch;
   }
 
@@ -1540,12 +1592,18 @@ html[data-role="user"] #aiTaskDetailActions {
     width: 100%;
   }
 
-  #aiTaskFilters button {
-    width: 100%;
+  #aiTaskFilters #aiTaskFilterSubmit {
+    grid-column: 2;
+    width: 42px;
   }
 
-  #aiTaskFilters #aiTaskFilterReset,
+  #aiTaskFilters #aiTaskFilterReset {
+    grid-column: 3;
+    width: 42px;
+  }
+
   #aiTaskFilters #aiTaskDrawerCreate {
+    grid-column: 4;
     width: 42px;
   }
 

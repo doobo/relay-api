@@ -206,6 +206,7 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
   project_id INTEGER NOT NULL,
   title TEXT NOT NULL,
   content TEXT NOT NULL,
+  prompt_override_enc TEXT,
   status INTEGER NOT NULL DEFAULT 0 CHECK(status IN (0, 1, 2, 3, 4)),
   queued INTEGER NOT NULL DEFAULT 0,
   priority INTEGER NOT NULL DEFAULT 100,
@@ -420,6 +421,7 @@ func Migrate(db *sql.DB) error {
 		}
 		// AI executor fields added on top of the original AI task platform.
 		for column, definition := range map[string]string{
+			"prompt_override_enc":  "TEXT",
 			"executor_id":          "INTEGER",
 			"executor_group":       "TEXT NOT NULL DEFAULT 'default'",
 			"queued":               "INTEGER NOT NULL DEFAULT 0",
@@ -476,6 +478,7 @@ CREATE TABLE ai_tasks_new (
   project_id INTEGER NOT NULL,
   title TEXT NOT NULL,
   content TEXT NOT NULL,
+  prompt_override_enc TEXT,
   status INTEGER NOT NULL DEFAULT 0 CHECK(status IN (0, 1, 2, 3, 4)),
   queued INTEGER NOT NULL DEFAULT 0,
   priority INTEGER NOT NULL DEFAULT 100,

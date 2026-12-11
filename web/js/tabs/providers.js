@@ -4,7 +4,7 @@
  */
 
 import { api } from "../core/api.js";
-import { askConfirm, badge, closeDialog, delButton, el, fillTable, fillTableMessage, openDialog, smallButton, wrapButtons } from "../core/dom.js";
+import { askConfirm, badge, closeDialog, el, fillTable, fillTableMessage, iconButton, openDialog, wrapButtons } from "../core/dom.js";
 import { clearNotice, notifyError } from "../core/notice.js";
 
 let providers = [];
@@ -41,20 +41,24 @@ export async function loadProviders() {
         p.api_key_masked || "(none)",
         badge(p.enabled ? "ON" : "OFF", p.enabled ? "on" : "off"),
         wrapButtons(
-          smallButton("Edit", () => openProviderDialog("edit", p)),
-          delButton(() =>
-            askConfirm({
-              title: `Delete provider '${p.name}'?`,
-              // Deleting is refused while aliases still point here, so say that
-              // rather than promising the aliases would break.
-              message:
-                "Its upstream URL and key are removed. Model aliases that still point at it block the delete. This cannot be undone.",
-              action: async () => {
-                await api(`/admin/providers/${p.id}`, { method: "DELETE" });
-                invalidateProviders();
-                loadProviders();
-              },
-            }),
+          iconButton("Edit provider", "edit-2", () => openProviderDialog("edit", p), { className: "secondary" }),
+          iconButton(
+            "Delete provider",
+            "trash-2",
+            () =>
+              askConfirm({
+                title: `Delete provider '${p.name}'?`,
+                // Deleting is refused while aliases still point here, so say that
+                // rather than promising the aliases would break.
+                message:
+                  "Its upstream URL and key are removed. Model aliases that still point at it block the delete. This cannot be undone.",
+                action: async () => {
+                  await api(`/admin/providers/${p.id}`, { method: "DELETE" });
+                  invalidateProviders();
+                  loadProviders();
+                },
+              }),
+            { className: "danger" },
           ),
         ),
       ]),

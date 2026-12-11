@@ -290,6 +290,7 @@ type AITaskRow struct {
 	ProjectID          int64
 	Title              string
 	Content            string
+	PromptOverrideEnc  *string
 	Status             int
 	Queued             bool
 	Priority           int
@@ -315,7 +316,7 @@ type AITaskRow struct {
 	ArchivedAt         *int64
 }
 
-const aiTaskColumns = `id, project_id, title, content, status, queued, priority,
+const aiTaskColumns = `id, project_id, title, content, prompt_override_enc, status, queued, priority,
 	token_hash, token_enc, token_prefix, token_rotated_at,
 	last_result, last_comment, score, run_count,
 	executor_id, executor_group, current_execution_id, session_id,
@@ -325,6 +326,7 @@ const aiTaskColumns = `id, project_id, title, content, status, queued, priority,
 func scanAITask(row interface{ Scan(...any) error }) (*AITaskRow, error) {
 	var (
 		task        AITaskRow
+		promptEnc   sql.NullString
 		lastResult  sql.NullString
 		lastCommit  sql.NullString
 		score       sql.NullInt64
@@ -339,7 +341,7 @@ func scanAITask(row interface{ Scan(...any) error }) (*AITaskRow, error) {
 		archived    sql.NullInt64
 	)
 	if err := row.Scan(
-		&task.ID, &task.ProjectID, &task.Title, &task.Content, &task.Status, &queued, &task.Priority,
+		&task.ID, &task.ProjectID, &task.Title, &task.Content, &promptEnc, &task.Status, &queued, &task.Priority,
 		&task.TokenHash, &task.TokenEnc, &task.TokenPrefix, &task.TokenRotated,
 		&lastResult, &lastCommit, &score, &task.RunCount,
 		&executorID, &task.ExecutorGroup, &currentExec, &sessionID,
@@ -350,6 +352,9 @@ func scanAITask(row interface{ Scan(...any) error }) (*AITaskRow, error) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	if promptEnc.Valid {
+		task.PromptOverrideEnc = &promptEnc.String
 	}
 	if lastResult.Valid {
 		task.LastResult = &lastResult.String
@@ -520,14 +525,16 @@ func GetAITaskByTokenHash(hash string) (*AITaskRow, error) {
 // AITaskPatch is the partial update accepted by the admin API. Status changes
 // are recorded as a run by UpdateAITask.
 type AITaskPatch struct {
-	Title         *string
-	Content       *string
-	Priority      *int
-	Status        *int
-	Queued        *bool
-	ExecutorID    *int64
-	ExecutorIDSet bool
-	ExecutorGroup *string
+	Title                *string
+	Content              *string
+	Priority             *int
+	Status               *int
+	Queued               *bool
+	ExecutorID           *int64
+	ExecutorIDSet        bool
+	ExecutorGroup        *string
+	PromptOverrideEnc    *string
+	PromptOverrideEncSet bool
 }
 
 // UpdateAITask applies fields and an optional status change atomically.
@@ -565,6 +572,10 @@ func UpdateAITask(id int64, patch AITaskPatch) (*AITaskRow, error) {
 			setParts = append(setParts, "executor_group = ?")
 			args = append(args, *patch.ExecutorGroup)
 		}
+		if patch.PromptOverrideEncSet {
+			setParts = append(setParts, "prompt_override_enc = ?")
+			args = append(args, nullString(patch.PromptOverrideEnc))
+		}
 		if len(setParts) > 0 {
 			setParts = append(setParts, "updated_at = ?")
 			args = append(args, now, id)
@@ -589,6 +600,9 @@ func UpdateAITask(id int64, patch AITaskPatch) (*AITaskRow, error) {
 			}
 			if patch.ExecutorGroup != nil {
 				task.ExecutorGroup = *patch.ExecutorGroup
+			}
+			if patch.PromptOverrideEncSet {
+				task.PromptOverrideEnc = patch.PromptOverrideEnc
 			}
 		}
 		if patch.Status != nil {

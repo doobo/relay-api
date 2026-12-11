@@ -8,7 +8,7 @@
  */
 
 import { api } from "../core/api.js";
-import { closeDialog, el, fillTable, fillTableMessage, monoCell, openDialog, statusPill } from "../core/dom.js";
+import { closeDialog, el, fillTable, fillTableMessage, iconButton, monoCell, openDialog, statusPill } from "../core/dom.js";
 import { fmtNumber, fmtTime } from "../core/format.js";
 import { notifyError } from "../core/notice.js";
 import { selectTab } from "../core/tabs.js";
@@ -74,12 +74,10 @@ function render() {
 }
 
 function detailButton(id) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Details";
-  button.className = "secondary small";
-  button.onclick = () => showUsageDetail(id);
-  return button;
+  return iconButton("View request details", "eye", () => showUsageDetail(id), {
+    className: "secondary",
+    adminOnly: false,
+  });
 }
 
 async function showUsageDetail(id) {

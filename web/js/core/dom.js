@@ -182,6 +182,31 @@ export function smallButton(text, onClick, className) {
   return btn;
 }
 
+/**
+ * Icon-only action button for toolbar and row actions. The label is exposed
+ * through aria-label/title, so an icon alone stays accessible; `adminOnly`
+ * defaults to true like the text button helpers above.
+ */
+export function iconButton(label, iconName, onClick, { className = "", adminOnly = true } = {}) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "small icon-action";
+  if (adminOnly) btn.classList.add("admin-only");
+  if (className) btn.classList.add(className);
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
+  btn.onclick = onClick;
+
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.classList.add("ai-icon");
+  svg.setAttribute("aria-hidden", "true");
+  const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  use.setAttribute("href", `#feather-${iconName}`);
+  svg.appendChild(use);
+  btn.appendChild(svg);
+  return btn;
+}
+
 const COLLAPSE_MS = 180;
 
 /**

@@ -10,12 +10,11 @@ import { api } from "../core/api.js";
 import {
   askConfirm,
   closeDialog,
-  delButton,
   el,
   fillTable,
   fillTableMessage,
+  iconButton,
   openDialog,
-  smallButton,
   wrapButtons,
 } from "../core/dom.js";
 import { fmtTime } from "../core/format.js";
@@ -174,17 +173,21 @@ export async function loadKeys() {
         limitsSummary(k),
         k.last_used_at ? fmtTime(k.last_used_at) : "never",
         wrapButtons(
-          detailsButton(k),
-          smallButton("Edit", () => openKeyDialog("edit", k)),
-          delButton(() =>
-            askConfirm({
-              title: `Delete API key '${k.name}'?`,
-              message: "Clients using this key lose access immediately. This cannot be undone.",
-              action: async () => {
-                await api(`/admin/api-keys/${k.id}`, { method: "DELETE" });
-                loadKeys();
-              },
-            }),
+          iconButton("View key usage", "eye", () => openKeyUsage(k.id), { className: "secondary", adminOnly: false }),
+          iconButton("Edit API key", "edit-2", () => openKeyDialog("edit", k), { className: "secondary" }),
+          iconButton(
+            "Delete API key",
+            "trash-2",
+            () =>
+              askConfirm({
+                title: `Delete API key '${k.name}'?`,
+                message: "Clients using this key lose access immediately. This cannot be undone.",
+                action: async () => {
+                  await api(`/admin/api-keys/${k.id}`, { method: "DELETE" });
+                  loadKeys();
+                },
+              }),
+            { className: "danger" },
           ),
         ),
       ]),
@@ -192,16 +195,6 @@ export async function loadKeys() {
   } catch (e) {
     fillTableMessage("keysTable", `Failed to load: ${e.message}`, { error: true });
   }
-}
-
-/** Read-only users can open the usage detail too, so this button is not admin-only. */
-function detailsButton(key) {
-  const button = document.createElement("button");
-  button.type = "button";
-  button.textContent = "Details";
-  button.className = "secondary small";
-  button.onclick = () => openKeyUsage(key.id);
-  return button;
 }
 
 function openKeyDialog(mode, key) {

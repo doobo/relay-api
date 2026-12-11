@@ -421,6 +421,34 @@ async function openTaskDetail(id) {
   }
 }
 
+/**
+ * Re-fetch the open task, its records and its executions without closing the
+ * dialog, so the latest executor output can be inspected in place.
+ */
+async function refreshTaskDetail() {
+  if (!state.detail) return;
+  const id = state.detail.id;
+  const button = el("aiTaskDetailRefresh");
+  button.disabled = true;
+  try {
+    const [task, runs, executions] = await Promise.all([
+      api(`/admin/ai-tasks/${id}`),
+      api(`/admin/ai-tasks/${id}/runs?limit=100`),
+      api(`/admin/ai-tasks/${id}/executions?limit=50`),
+    ]);
+    // The dialog may have been closed or switched to another task meanwhile.
+    if (state.detail?.id !== id) return;
+    state.detail = task;
+    renderTaskDetail(task, runs.data, executions.data);
+    await loadProjectTasks();
+    notifyInfo("Task refreshed");
+  } catch (e) {
+    notifyError(e.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderTaskDetail(task, runs, executions = []) {
   el("aiTaskDetailTitle").textContent = `${task.prefix} ${task.title}`;
   el("aiTaskDetailPrefix").textContent = task.prefix;
@@ -437,7 +465,8 @@ function renderTaskDetail(task, runs, executions = []) {
   el("aiTaskDetailToken").textContent = `${task.token_prefix}...`;
   el("aiTaskDetailUpdated").textContent = fmtTime(task.updated_at);
   el("aiTaskDetailContent").textContent = task.content;
-  el("aiTaskDetailResult").textContent = task.last_result || "(no result yet)";
+  el("aiTaskDetailResult").value = task.last_result || "";
+  el("aiTaskCopyResult").disabled = !task.last_result;
   renderRuns(runs);
   renderExecutions(executions);
 }
@@ -597,8 +626,14 @@ async function submitComment(event) {
 }
 
 async function queueTask(task) {
+  // Only an open detail view has an editable prompt. Queue actions from the
+  // task-list row omit it so the server renders the normal generated prompt.
+  const prompt = state.detail?.id === task.id ? el("aiTaskPromptPreview").value.trim() : null;
   try {
-    const data = await api(`/admin/ai-tasks/${task.id}/queue`, { method: "POST" });
+    const data = await api(`/admin/ai-tasks/${task.id}/queue`, {
+      method: "POST",
+      ...(prompt !== null ? { body: JSON.stringify({ prompt }) } : {}),
+    });
     if (state.detail?.id === data.id) {
       state.detail = data;
       el("aiTaskDetailStatus").replaceChildren(statusBadge(data.status, data.queued));
@@ -607,7 +642,7 @@ async function queueTask(task) {
     }
     await loadProjectTasks();
     await loadTasks();
-    notifyInfo("Task queued for an executor");
+    notifyInfo(prompt ? "Task queued with the edited prompt" : "Task queued for an executor");
   } catch (e) {
     notifyError(e.message);
   }
@@ -714,6 +749,11 @@ export function initTasks() {
     setTaskDetailFullscreen(false);
   });
   el("aiTaskDetailFullscreen").onclick = toggleTaskDetailFullscreen;
+  el("aiTaskDetailRefresh").onclick = () => refreshTaskDetail();
+  el("aiTaskCopyResult").onclick = () => {
+    const result = el("aiTaskDetailResult").value;
+    copyValue(result, () => notifyInfo("Last result copied"));
+  };
   el("aiTaskPromptExecute").onclick = () => copyPrompt("execute");
   el("aiTaskPromptContinue").onclick = () => copyPrompt("continue");
   el("aiTaskPromptVerify").onclick = () => copyPrompt("verify");

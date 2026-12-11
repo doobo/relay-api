@@ -305,10 +305,21 @@ func (h *AIExecutorAPI) claimOnce(executor *db.AIExecutorRow, r *http.Request) (
 		return false, nil, fmt.Errorf("project not found")
 	}
 	kind := promptKind(claimed.Task, executor.ID)
-	payload, err := buildAITaskPrompt(h.secrets, *project, claimed.Task, kind, h.baseURL(r))
-	if err != nil {
-		_, _, _ = db.ReleaseAITaskExecution(executor.ID, claimed.Execution.ID, hash, "prompt build failed")
-		return false, nil, err
+	prompt := ""
+	if claimed.PromptOverrideEnc != nil {
+		if override, err := h.secrets.Decrypt(*claimed.PromptOverrideEnc); err != nil {
+			slog.Warn("decrypt ai task prompt override", "task_id", claimed.Task.ID, "error", err)
+		} else if strings.TrimSpace(override) != "" {
+			prompt = override
+		}
+	}
+	if prompt == "" {
+		payload, err := buildAITaskPrompt(h.secrets, *project, claimed.Task, kind, h.baseURL(r))
+		if err != nil {
+			_, _, _ = db.ReleaseAITaskExecution(executor.ID, claimed.Execution.ID, hash, "prompt build failed")
+			return false, nil, err
+		}
+		prompt = payload.Prompt
 	}
 	var sessionID *string
 	if kind == taskprompt.KindContinue {
@@ -323,7 +334,7 @@ func (h *AIExecutorAPI) claimOnce(executor *db.AIExecutorRow, r *http.Request) (
 			"title":         claimed.Task.Title,
 			"executorGroup": claimed.Task.ExecutorGroup,
 			"kind":          kind,
-			"prompt":        payload.Prompt,
+			"prompt":        prompt,
 			"sessionId":     sessionID,
 		},
 		"executionId":    claimed.Execution.ID,

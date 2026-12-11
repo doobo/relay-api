@@ -120,6 +120,43 @@ func TestClaimIsExclusiveAndBusy(t *testing.T) {
 	}
 }
 
+func TestClaimConsumesPromptOverride(t *testing.T) {
+	openAITaskTestDB(t)
+	project, err := CreateAIProject(NewAIProject{Code: "P", Name: "P", Workdir: "/tmp", Enabled: true})
+	if err != nil {
+		t.Fatalf("project: %v", err)
+	}
+	task, err := CreateAITask(NewAITask{
+		ProjectID: project.ID, Title: "t", Content: "c", Priority: 100,
+		ExecutorGroup: "default", TokenHash: "th", TokenEnc: "te", TokenPrefix: "att_x", TokenRotated: 1,
+	})
+	if err != nil {
+		t.Fatalf("task: %v", err)
+	}
+	override := "encrypted custom prompt"
+	queued := true
+	if _, err := UpdateAITask(task.ID, AITaskPatch{
+		Queued: &queued, PromptOverrideEnc: &override, PromptOverrideEncSet: true,
+	}); err != nil {
+		t.Fatalf("queue with override: %v", err)
+	}
+	executor := newTestExecutor(t, "override", "default")
+	claimed, err := ClaimAITask(executor, "override-claim", "opencode", time.Minute)
+	if err != nil || claimed == nil {
+		t.Fatalf("claim = %+v, %v", claimed, err)
+	}
+	if claimed.PromptOverrideEnc == nil || *claimed.PromptOverrideEnc != override {
+		t.Fatalf("claimed override = %v, want %q", claimed.PromptOverrideEnc, override)
+	}
+	reloaded, err := GetAITask(task.ID)
+	if err != nil {
+		t.Fatalf("reload task: %v", err)
+	}
+	if reloaded.PromptOverrideEnc != nil {
+		t.Fatalf("override was not consumed: %q", *reloaded.PromptOverrideEnc)
+	}
+}
+
 func mustExecutorID(claimed *ClaimedTask) int64 {
 	if claimed.Execution.ExecutorID == nil {
 		return 0
