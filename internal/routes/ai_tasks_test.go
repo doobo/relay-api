@@ -288,6 +288,26 @@ func TestAITaskQueueStoresEncryptedPromptOverride(t *testing.T) {
 	if cleared.PromptOverrideEnc != nil {
 		t.Fatalf("override was not cleared: %q", *cleared.PromptOverrideEnc)
 	}
+
+	// Requeue accepts the same edited prompt as queue.
+	const requeued = "Use the task content edited inside the prompt."
+	recorder = harness.call(t, http.MethodPost,
+		"/admin/ai-tasks/"+strconv.FormatInt(created.Task.ID, 10)+"/requeue", "test-admin",
+		`{"prompt":"`+requeued+`"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("requeue status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	afterRequeue, err := db.GetAITask(created.Task.ID)
+	if err != nil || afterRequeue == nil {
+		t.Fatalf("requeued task: %+v, %v", afterRequeue, err)
+	}
+	if afterRequeue.PromptOverrideEnc == nil {
+		t.Fatal("requeue did not store the prompt override")
+	}
+	decrypted, err = harness.secrets.Decrypt(*afterRequeue.PromptOverrideEnc)
+	if err != nil || decrypted != requeued {
+		t.Fatalf("requeue override = %q, %v", decrypted, err)
+	}
 }
 
 func TestAITaskPromptValidationAndProjectDeleteCascade(t *testing.T) {

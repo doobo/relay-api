@@ -933,6 +933,39 @@ func (h *AITaskAdmin) taskExecutions(w http.ResponseWriter, r *http.Request) {
 	httperr.WriteJSON(w, http.StatusOK, map[string]any{"data": data})
 }
 
+// queuePromptPatch reads the optional {"prompt": "..."} body shared by queue
+// and requeue. The detail view renders the generated prompt in an editable box,
+// and an admin expects the edited text to be dispatched verbatim. An absent
+// field leaves an existing override untouched; an explicit empty string clears
+// it so the next claim falls back to the generated prompt.
+func (h *AITaskAdmin) queuePromptPatch(w http.ResponseWriter, r *http.Request, patch *db.AITaskPatch) bool {
+	if r.ContentLength == 0 {
+		return true
+	}
+	var body struct {
+		Prompt *string `json:"prompt"`
+	}
+	fields, ok := decodeBody(w, r, &body)
+	if !ok {
+		return false
+	}
+	if !fieldPresent(fields, "prompt") {
+		return true
+	}
+	prompt := strings.TrimSpace(derefString(body.Prompt))
+	patch.PromptOverrideEncSet = true
+	if prompt == "" {
+		return true
+	}
+	enc, err := h.secrets.Encrypt(prompt)
+	if err != nil {
+		internalError(w, "encrypt ai task prompt", err)
+		return false
+	}
+	patch.PromptOverrideEnc = &enc
+	return true
+}
+
 func (h *AITaskAdmin) taskQueue(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		methodNotAllowed(w, "POST")
@@ -952,29 +985,8 @@ func (h *AITaskAdmin) taskQueue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	patch := db.AITaskPatch{}
-	// The detail view renders the generated prompt in an editable box. When it
-	// has content, the admin expects exactly that text to be dispatched, so the
-	// queue call carries it as a one-shot encrypted override.
-	if r.ContentLength != 0 {
-		var body struct {
-			Prompt *string `json:"prompt"`
-		}
-		fields, ok := decodeBody(w, r, &body)
-		if !ok {
-			return
-		}
-		if fieldPresent(fields, "prompt") {
-			prompt := strings.TrimSpace(derefString(body.Prompt))
-			patch.PromptOverrideEncSet = true
-			if prompt != "" {
-				enc, err := h.secrets.Encrypt(prompt)
-				if err != nil {
-					internalError(w, "encrypt ai task prompt", err)
-					return
-				}
-				patch.PromptOverrideEnc = &enc
-			}
-		}
+	if !h.queuePromptPatch(w, r, &patch) {
+		return
 	}
 	queued := true
 	patch.Queued = &queued
@@ -1028,7 +1040,11 @@ func (h *AITaskAdmin) taskRequeue(w http.ResponseWriter, r *http.Request) {
 			group = executor.GroupName
 		}
 	}
-	updated, err := db.UpdateAITask(id, db.AITaskPatch{Status: &status, Queued: &queued, ExecutorGroup: &group})
+	patch := db.AITaskPatch{Status: &status, Queued: &queued, ExecutorGroup: &group}
+	if !h.queuePromptPatch(w, r, &patch) {
+		return
+	}
+	updated, err := db.UpdateAITask(id, patch)
 	if err != nil {
 		writeAITaskTransitionError(w, err)
 		return

@@ -650,8 +650,14 @@ async function queueTask(task) {
 
 async function requeueTask() {
   if (!state.detail) return;
+  // Requeue is another dispatch: if the admin edited the prompt, send that
+  // text instead of letting the server regenerate it.
+  const prompt = el("aiTaskPromptPreview").value.trim();
   try {
-    const data = await api(`/admin/ai-tasks/${state.detail.id}/requeue`, { method: "POST" });
+    const data = await api(`/admin/ai-tasks/${state.detail.id}/requeue`, {
+      method: "POST",
+      body: JSON.stringify({ prompt }),
+    });
     state.detail = data;
     const [runs, executions] = await Promise.all([
       api(`/admin/ai-tasks/${data.id}/runs?limit=100`),
@@ -660,7 +666,7 @@ async function requeueTask() {
     renderTaskDetail(data, runs.data, executions.data);
     await loadProjectTasks();
     await loadTasks();
-    notifyInfo("Task requeued");
+    notifyInfo(prompt ? "Task requeued with the edited prompt" : "Task requeued");
   } catch (e) {
     notifyError(e.message);
   }
