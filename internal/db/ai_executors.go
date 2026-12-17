@@ -213,6 +213,7 @@ func RegisterAIExecutor(input NewAIExecutor) (*AIExecutorRow, bool, error) {
 	if err != nil {
 		return nil, false, err
 	}
+	invalidateExecutorTokenCache()
 	return executor, created, nil
 }
 
@@ -274,26 +275,52 @@ func ListAIExecutorStatus() ([]AIExecutorStatus, error) {
 	if err != nil {
 		return nil, err
 	}
+	// One grouped query replaces the previous per-executor COUNT + latest
+	// task lookups (2N round trips on the admin executors page). The correlated
+	// subquery keeps the exact "latest running execution by id" task id.
+	type runningAggregate struct {
+		count  int
+		taskID sql.NullInt64
+	}
+	aggregates := make(map[int64]runningAggregate)
+	rows, err := Read().Query(
+		`SELECT x.executor_id, COUNT(*),
+		        (SELECT x2.task_id FROM ai_task_executions x2
+		         WHERE x2.executor_id = x.executor_id AND x2.status = 'running'
+		         ORDER BY x2.id DESC LIMIT 1)
+		 FROM ai_task_executions x
+		 WHERE x.status = 'running' AND x.executor_id IS NOT NULL
+		 GROUP BY x.executor_id`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var (
+			executorID int64
+			aggregate  runningAggregate
+		)
+		if err := rows.Scan(&executorID, &aggregate.count, &aggregate.taskID); err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		aggregates[executorID] = aggregate
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return nil, err
+	}
+	_ = rows.Close()
+
 	out := make([]AIExecutorStatus, 0, len(executors))
 	for _, executor := range executors {
 		status := AIExecutorStatus{AIExecutorRow: executor}
-		if err := Read().QueryRow(
-			`SELECT COUNT(*) FROM ai_task_executions WHERE executor_id = ? AND status = 'running'`,
-			executor.ID,
-		).Scan(&status.RunningExecutions); err != nil {
-			return nil, err
-		}
-		var taskID sql.NullInt64
-		if err := Read().QueryRow(
-			`SELECT task_id FROM ai_task_executions
-			 WHERE executor_id = ? AND status = 'running' ORDER BY id DESC LIMIT 1`,
-			executor.ID,
-		).Scan(&taskID); err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		if taskID.Valid {
-			value := taskID.Int64
-			status.CurrentTaskID = &value
+		if aggregate, ok := aggregates[executor.ID]; ok {
+			status.RunningExecutions = aggregate.count
+			if aggregate.taskID.Valid {
+				value := aggregate.taskID.Int64
+				status.CurrentTaskID = &value
+			}
 		}
 		out = append(out, status)
 	}
@@ -305,9 +332,19 @@ func GetAIExecutor(id int64) (*AIExecutorRow, error) {
 	return scanAIExecutor(Read().QueryRow(`SELECT `+aiExecutorColumns+` FROM ai_executors WHERE id = ?`, id))
 }
 
-// GetAIExecutorByTokenHash resolves an executor token.
+// GetAIExecutorByTokenHash resolves an executor token, served from the
+// in-memory cache and invalidated on any executor write/token rotation.
 func GetAIExecutorByTokenHash(hash string) (*AIExecutorRow, error) {
-	return scanAIExecutor(Read().QueryRow(`SELECT `+aiExecutorColumns+` FROM ai_executors WHERE token_hash = ?`, hash))
+	if row, ok := cachedExecutorByToken(hash); ok {
+		copy := row
+		return &copy, nil
+	}
+	row, err := scanAIExecutor(Read().QueryRow(`SELECT `+aiExecutorColumns+` FROM ai_executors WHERE token_hash = ?`, hash))
+	if err != nil || row == nil {
+		return row, err
+	}
+	storeExecutorByToken(hash, *row)
+	return row, nil
 }
 
 // AIExecutorPatch contains fields mutable by the admin API.
@@ -385,6 +422,7 @@ func UpdateAIExecutor(id int64, patch AIExecutorPatch) (*AIExecutorRow, error) {
 	if err != nil {
 		return nil, err
 	}
+	invalidateExecutorTokenCache()
 	return GetAIExecutor(id)
 }
 
@@ -397,6 +435,7 @@ func SetAIExecutorEnabled(id int64, enabled bool) (*AIExecutorRow, error) {
 	); err != nil {
 		return nil, err
 	}
+	invalidateExecutorTokenCache()
 	return GetAIExecutor(id)
 }
 
@@ -410,6 +449,7 @@ func ResetAIExecutorToken(id int64, hash, enc, prefix string) (*AIExecutorRow, e
 	); err != nil {
 		return nil, err
 	}
+	invalidateExecutorTokenCache()
 	return GetAIExecutor(id)
 }
 
@@ -418,6 +458,25 @@ func ResetAIExecutorToken(id int64, hash, enc, prefix string) (*AIExecutorRow, e
 // queued tasks assigned to this executor.
 func TouchAIExecutor(id int64, group, model, version, hostname, transport, lastError string) (*AIExecutorRow, error) {
 	now := time.Now().UnixMilli()
+	// Presence-only touches (SSE pings, claim polls) are frequent. A plain
+	// single UPDATE avoids the read-update-read transaction the metadata path
+	// needs, keeping heartbeat writes short on the single writer connection.
+	if group == "" && model == "" && version == "" && hostname == "" && transport == "" && lastError == "" {
+		result, err := Get().Exec(
+			`UPDATE ai_executors SET last_seen_at = ?, updated_at = ? WHERE id = ?`,
+			now, now, id,
+		)
+		if err != nil {
+			return nil, err
+		}
+		if affected, err := result.RowsAffected(); err != nil || affected == 0 {
+			return nil, err
+		}
+		// Drop the cached auth row so the next request reloads the fresh
+		// last_seen_at (which drives the presence-touch throttle).
+		invalidateExecutorTokenCache()
+		return GetAIExecutor(id)
+	}
 	var updated *AIExecutorRow
 	err := Transaction(func(tx *sql.Tx) error {
 		current, err := scanAIExecutor(tx.QueryRow(
@@ -455,6 +514,7 @@ func TouchAIExecutor(id int64, group, model, version, hostname, transport, lastE
 	if err != nil {
 		return nil, err
 	}
+	invalidateExecutorTokenCache()
 	return updated, nil
 }
 
@@ -524,6 +584,9 @@ func DeleteAIExecutor(id int64, force bool) (bool, error) {
 	})
 	if err != nil {
 		return false, err
+	}
+	if removed {
+		invalidateExecutorTokenCache()
 	}
 	return removed, nil
 }

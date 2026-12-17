@@ -246,8 +246,10 @@ func (h *AIExecutorAPI) claim(w http.ResponseWriter, r *http.Request) {
 		writeExecutorAuthRequired(w)
 		return
 	}
-	if current, err := db.TouchAIExecutor(auth.Executor.ID, "", "", "", "", "", ""); err == nil && current != nil {
-		auth.Executor = current
+	if executorNeedsTouch(auth.Executor) {
+		if current, err := db.TouchAIExecutor(auth.Executor.ID, "", "", "", "", "", ""); err == nil && current != nil {
+			auth.Executor = current
+		}
 	}
 	var body struct {
 		WaitSeconds int `json:"waitSeconds"`
@@ -257,9 +259,19 @@ func (h *AIExecutorAPI) claim(w http.ResponseWriter, r *http.Request) {
 	if wait <= 0 || wait > time.Duration(h.cfg.AIExecutorClaimWaitSec)*time.Second {
 		wait = 0
 	}
-	deadline := time.Now().Add(wait)
 	ch, cancel := h.hub.Subscribe(auth.Executor.ID)
 	defer cancel()
+	var deadlineC <-chan time.Time
+	if wait > 0 {
+		deadlineTimer := time.NewTimer(wait)
+		defer deadlineTimer.Stop()
+		deadlineC = deadlineTimer.C
+	}
+	// Hub notifications wake the executor as soon as a task becomes claimable;
+	// the fallback timer is only a safety net for a missed notification and is
+	// deliberately long so idle long-polls do not keep hitting SQLite.
+	fallback := time.NewTimer(10 * time.Second)
+	defer fallback.Stop()
 	for {
 		claimed, response, err := h.claimOnce(auth.Executor, r)
 		if err != nil {
@@ -270,23 +282,50 @@ func (h *AIExecutorAPI) claim(w http.ResponseWriter, r *http.Request) {
 			httperr.WriteJSON(w, http.StatusOK, response)
 			return
 		}
-		if wait == 0 || time.Now().After(deadline) {
+		if wait == 0 {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		select {
 		case <-ch:
-		case <-time.After(time.Until(deadline)):
+		case <-fallback.C:
+			fallback.Reset(10 * time.Second)
+		case <-deadlineC:
+			w.WriteHeader(http.StatusNoContent)
+			return
 		case <-r.Context().Done():
 			return
-		case <-time.After(2 * time.Second):
 		}
 	}
+}
+
+// executorPresenceTouchInterval throttles last_seen_at writes while an
+// executor is actively polling. Presence is informational; one write every few
+// seconds is plenty and keeps claim polls off the SQLite writer.
+const executorPresenceTouchInterval = 5 * time.Second
+
+func executorNeedsTouch(executor *db.AIExecutorRow) bool {
+	if executor == nil {
+		return false
+	}
+	if executor.LastSeenAt == nil {
+		return true
+	}
+	return time.Now().UnixMilli()-*executor.LastSeenAt >= executorPresenceTouchInterval.Milliseconds()
 }
 
 // claimOnce claims a task and renders its prompt. The response is the body sent
 // to the executor.
 func (h *AIExecutorAPI) claimOnce(executor *db.AIExecutorRow, r *http.Request) (bool, map[string]any, error) {
+	// Read-only pre-check: an idle claim must not open a write transaction on
+	// the single SQLite writer (or burn a random claim token).
+	claimable, err := db.HasClaimableAITask(executor)
+	if err != nil {
+		return false, nil, err
+	}
+	if !claimable {
+		return false, nil, nil
+	}
 	raw := "acl_" + util.RandomToken(40)
 	hash := util.SHA256Hex(raw)
 	claimed, err := db.ClaimAITask(executor, hash, executor.Adapter, time.Duration(h.cfg.AIExecutorLeaseSec)*time.Second)
@@ -412,7 +451,6 @@ func (h *AIExecutorAPI) result(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.hub != nil {
 		h.hub.Notify(auth.Executor.ID)
-		h.hub.NotifyAll()
 	}
 	httperr.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "execution": toAITaskExecutionDTO(*execution),
@@ -452,7 +490,6 @@ func (h *AIExecutorAPI) fail(w http.ResponseWriter, r *http.Request) {
 	}
 	if h.hub != nil {
 		h.hub.Notify(auth.Executor.ID)
-		h.hub.NotifyAll()
 	}
 	httperr.WriteJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "execution": toAITaskExecutionDTO(*execution),
@@ -486,7 +523,8 @@ func (h *AIExecutorAPI) release(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.hub != nil {
-		h.hub.Notify(auth.Executor.ID)
+		// The released task is claimable again for any executor in the group,
+		// so wake every waiter (release is a rare shutdown path).
 		h.hub.NotifyAll()
 	}
 	httperr.WriteJSON(w, http.StatusOK, map[string]any{
@@ -538,6 +576,9 @@ func (h *AIExecutorAPI) events(w http.ResponseWriter, r *http.Request) {
 				if !h.checkExecutorConnection(auth.Executor.ID, auth.Executor.TokenHash, w, flusher) {
 					return
 				}
+				// A ping is not a task notification; do not open a claim
+				// transaction just because the connection is still alive.
+				continue
 			case <-ch:
 				current, err := db.GetAIExecutor(auth.Executor.ID)
 				if err != nil || current == nil || !current.Enabled || current.TokenHash != auth.Executor.TokenHash {
@@ -562,15 +603,21 @@ func (h *AIExecutorAPI) events(w http.ResponseWriter, r *http.Request) {
 				}
 				return
 			}
+			// More than one slot may be free (max concurrency > 1): try to
+			// claim again immediately before waiting for the next wakeup.
+			first = true
 		}
 	}
 }
 
 func (h *AIExecutorAPI) checkExecutorConnection(executorID int64, tokenHash string, w http.ResponseWriter, flusher http.Flusher) bool {
-	current, err := db.TouchAIExecutor(executorID, "", "", "", "", "", "")
+	current, err := db.GetAIExecutor(executorID)
 	if err != nil || current == nil || !current.Enabled || current.TokenHash != tokenHash {
 		_ = writeSSE(w, flusher, "offline", map[string]any{"reason": "executor disabled or token rotated"})
 		return false
+	}
+	if executorNeedsTouch(current) {
+		_, _ = db.TouchAIExecutor(executorID, "", "", "", "", "", "")
 	}
 	return true
 }
@@ -628,9 +675,14 @@ func (h *AIExecutorAPI) ws(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case <-ping.C:
-				if current, err := db.TouchAIExecutor(auth.Executor.ID, "", "", "", "", "", ""); err == nil && current != nil {
-					auth.Executor = current
+				if executorNeedsTouch(auth.Executor) {
+					if current, err := db.TouchAIExecutor(auth.Executor.ID, "", "", "", "", "", ""); err == nil && current != nil {
+						auth.Executor = current
+					}
 				}
+				// Do not claim on a keepalive tick: queued tasks wake the loop
+				// through the hub notification channel.
+				continue
 			case <-ch:
 			}
 		}
@@ -650,6 +702,7 @@ func (h *AIExecutorAPI) ws(w http.ResponseWriter, r *http.Request) {
 			if err := conn.Write(ctx, websocket.MessageText, mustJSON(response)); err != nil {
 				return
 			}
+			first = true
 		}
 	}
 }

@@ -56,8 +56,13 @@ const (
 // performing a full TLS handshake, which matters when an upstream pool grows
 // during a burst.
 var httpsTransport = &http.Transport{
-	Proxy:               http.ProxyFromEnvironment,
-	ForceAttemptHTTP2:   true,
+	Proxy:             http.ProxyFromEnvironment,
+	ForceAttemptHTTP2: true,
+	// The relay forwards bytes; transparently asking for gzip and decompressing
+	// every upstream response would make the gateway pay zlib CPU per request
+	// (and adds latency to SSE chunks). Callers that want compression can opt
+	// in through their own Accept-Encoding header / config.
+	DisableCompression:  true,
 	MaxIdleConns:        maxIdleConns,
 	MaxIdleConnsPerHost: maxIdleConnsPerHost,
 	IdleConnTimeout:     idleConnTimeout,
@@ -102,6 +107,7 @@ var h2cProtocols = func() *http.Protocols {
 var h2cTransport = &http.Transport{
 	Proxy:               nil,
 	Protocols:           h2cProtocols,
+	DisableCompression:  true,
 	MaxIdleConns:        maxIdleConns,
 	MaxIdleConnsPerHost: maxIdleConnsPerHost,
 	IdleConnTimeout:     idleConnTimeout,
@@ -131,6 +137,7 @@ var httpClient = &http.Client{Transport: httpsTransport}
 var upgradeTransport = &http.Transport{
 	Proxy:               http.ProxyFromEnvironment,
 	ForceAttemptHTTP2:   false,
+	DisableCompression:  true,
 	MaxIdleConns:        maxIdleConns,
 	MaxIdleConnsPerHost: maxIdleConnsPerHost,
 	IdleConnTimeout:     idleConnTimeout,
@@ -566,6 +573,63 @@ var responseHeaderBlocklist = map[string]bool{
 	"set-cookie":        true,
 }
 
+// Canonical-case blocklists plus a no-allocation canonical-key check let the
+// hot path avoid strings.ToLower/CanonicalHeaderKey allocations for the
+// headers net/http already canonicalizes when parsing a request/response.
+var (
+	requestHeaderBlocklistCanonical  = canonicalKeySet(requestHeaderBlocklist)
+	responseHeaderBlocklistCanonical = canonicalKeySet(responseHeaderBlocklist)
+	transportManagedCanonical        = canonicalKeySet(transportManagedHeader)
+)
+
+func canonicalKeySet(blocklist map[string]bool) map[string]bool {
+	out := make(map[string]bool, len(blocklist))
+	for name := range blocklist {
+		out[http.CanonicalHeaderKey(name)] = true
+	}
+	return out
+}
+
+// isCanonicalHeaderKey reports whether name is already in net/http's canonical
+// MIME header form (First-Letter-Capitalized), without allocating.
+func isCanonicalHeaderKey(name string) bool {
+	upper := true
+	for index := 0; index < len(name); index++ {
+		c := name[index]
+		if upper {
+			if c >= 'a' && c <= 'z' {
+				return false
+			}
+		} else if c >= 'A' && c <= 'Z' {
+			return false
+		}
+		upper = c == '-'
+	}
+	return true
+}
+
+func blockedHeader(blocklist, canonicalBlocklist map[string]bool, name string) bool {
+	if canonicalBlocklist[name] {
+		return true
+	}
+	if isCanonicalHeaderKey(name) {
+		return false
+	}
+	return blocklist[strings.ToLower(name)]
+}
+
+func blockedRequestHeader(name string) bool {
+	return blockedHeader(requestHeaderBlocklist, requestHeaderBlocklistCanonical, name)
+}
+
+func blockedResponseHeader(name string) bool {
+	return blockedHeader(responseHeaderBlocklist, responseHeaderBlocklistCanonical, name)
+}
+
+func transportManaged(name string) bool {
+	return blockedHeader(transportManagedHeader, transportManagedCanonical, name)
+}
+
 // ForwardedRequestHeaders builds the upstream header map directly from a client
 // header set, lowercasing each name once and dropping hop-by-hop/auth headers.
 // It is the single-pass equivalent of normalizing a header set and then calling
@@ -593,7 +657,7 @@ func ForwardedRequestHeaders(headers http.Header) map[string]string {
 func ForwardedRequestHeader(headers http.Header) http.Header {
 	out := make(http.Header, len(headers))
 	for key, values := range headers {
-		if len(values) == 0 || requestHeaderBlocklist[strings.ToLower(key)] {
+		if len(values) == 0 || blockedRequestHeader(key) {
 			continue
 		}
 		out[key] = values[:1]
@@ -613,7 +677,7 @@ func ForwardedRequestHeader(headers http.Header) http.Header {
 func PassthroughRequestHeader(headers http.Header) http.Header {
 	out := make(http.Header, len(headers))
 	for key, values := range headers {
-		if len(values) == 0 || transportManagedHeader[strings.ToLower(key)] {
+		if len(values) == 0 || transportManaged(key) {
 			continue
 		}
 		out[key] = values
@@ -643,7 +707,7 @@ var transportManagedHeader = map[string]bool{
 func FilterRequestHeaders(headers map[string]string) map[string]string {
 	out := make(map[string]string, len(headers))
 	for key, value := range headers {
-		if !requestHeaderBlocklist[strings.ToLower(key)] {
+		if !blockedRequestHeader(key) {
 			out[key] = value
 		}
 	}
@@ -654,7 +718,7 @@ func FilterRequestHeaders(headers map[string]string) map[string]string {
 func FilterResponseHeaders(headers http.Header) map[string]string {
 	out := map[string]string{}
 	for key, values := range headers {
-		if responseHeaderBlocklist[strings.ToLower(key)] || len(values) == 0 {
+		if blockedResponseHeader(key) || len(values) == 0 {
 			continue
 		}
 		out[key] = values[0]
@@ -667,12 +731,15 @@ func FilterResponseHeaders(headers http.Header) map[string]string {
 // would make. It is the streaming fast path used by the tunnel and SSE relay.
 func CopyResponseHeaders(dst http.Header, src http.Header) {
 	for key, values := range src {
-		if len(values) == 0 || responseHeaderBlocklist[strings.ToLower(key)] {
+		if len(values) == 0 || blockedResponseHeader(key) {
 			continue
 		}
 		// Canonicalise once here, matching Header.Set, so an HTTP/1.1 client
 		// does not see mixed-case names from a lowercased h2 upstream.
-		dst[http.CanonicalHeaderKey(key)] = values
+		if !isCanonicalHeaderKey(key) {
+			key = http.CanonicalHeaderKey(key)
+		}
+		dst[key] = values
 	}
 }
 

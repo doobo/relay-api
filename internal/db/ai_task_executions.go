@@ -103,6 +103,46 @@ type ClaimedTask struct {
 	PromptOverrideEnc *string
 }
 
+// HasClaimableAITask is a read-only pre-check for ClaimAITask. Executors poll
+// frequently, and opening a write transaction on the single SQLite writer just
+// to discover there is no work creates contention with usage writes. This check
+// runs on the read pool; ClaimAITask still re-validates inside its write
+// transaction, so a false positive is harmless (another executor may have
+// claimed the task in between).
+func HasClaimableAITask(executor *AIExecutorRow) (bool, error) {
+	if executor == nil || !executor.Enabled {
+		return false, nil
+	}
+	maxConcurrency := executor.MaxConcurrency
+	if maxConcurrency < 1 {
+		maxConcurrency = 1
+	}
+	var (
+		running int
+		hasTask int
+	)
+	err := Read().QueryRow(
+		`SELECT
+		   (SELECT COUNT(*) FROM ai_task_executions WHERE executor_id = ? AND status = 'running'),
+		   EXISTS(
+		     SELECT 1 FROM ai_tasks
+		     WHERE status = ?
+		       AND queued = 1
+		       AND current_execution_id IS NULL
+		       AND (
+		         (executor_id IS NOT NULL AND executor_id = ? AND executor_group = ?)
+		         OR
+		         (executor_id IS NULL AND executor_group = ?)
+		       )
+		   )`,
+		executor.ID, AITaskStatusInit, executor.ID, executor.GroupName, executor.GroupName,
+	).Scan(&running, &hasTask)
+	if err != nil {
+		return false, err
+	}
+	return running < maxConcurrency && hasTask != 0, nil
+}
+
 // ClaimAITask atomically picks a task for an executor. claimHash is
 // SHA256(raw claim token); the raw token is returned by the caller only.
 func ClaimAITask(executor *AIExecutorRow, claimHash, adapter string, lease time.Duration) (*ClaimedTask, error) {

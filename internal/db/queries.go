@@ -178,10 +178,12 @@ func RecordAudit(action, target, sourceIP string) error {
 
 // Admin sessions
 
-// GetAdminSession loads a session by its token hash.
+// GetAdminSession loads a session by its token hash. It reads from the read
+// pool: admin requests must not queue behind the single SQLite writer (usage
+// batches) for a read-only lookup.
 func GetAdminSession(tokenHash string) (*AdminSessionRow, error) {
 	var session AdminSessionRow
-	err := Get().
+	err := Read().
 		QueryRow(`SELECT token_hash, admin_user_id, created_at, expires_at FROM admin_sessions WHERE token_hash = ?`, tokenHash).
 		Scan(&session.TokenHash, &session.AdminUserID, &session.CreatedAt, &session.ExpiresAt)
 	if errors.Is(err, sql.ErrNoRows) {

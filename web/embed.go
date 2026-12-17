@@ -11,11 +11,17 @@
 package web
 
 import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
-
-	"embed"
+	"sync"
 
 	"relay-api/internal/httperr"
 )
@@ -30,6 +36,63 @@ var contentTypes = map[string]string{
 	".css":  "text/css; charset=utf-8",
 	".js":   "text/javascript; charset=utf-8",
 	".svg":  "image/svg+xml",
+}
+
+// asset is one embedded file with its lazily-prepared compressed variant.
+// Assets are read and compressed once (roughly 330 KiB of text), instead of
+// re-reading and re-gzipping on every page load.
+type asset struct {
+	raw         []byte
+	gzip        []byte
+	etag        string
+	contentType string
+}
+
+var (
+	assetOnce sync.Once
+	assetMap  map[string]asset
+)
+
+func loadAssets() map[string]asset {
+	assetOnce.Do(func() {
+		assetMap = make(map[string]asset)
+		_ = fs.WalkDir(assets, ".", func(name string, entry fs.DirEntry, err error) error {
+			if err != nil || entry.IsDir() {
+				return err
+			}
+			data, readErr := assets.ReadFile(name)
+			if readErr != nil {
+				return readErr
+			}
+			sum := sha256.Sum256(data)
+			item := asset{
+				raw:         data,
+				etag:        `"` + hex.EncodeToString(sum[:12]) + `"`,
+				contentType: contentTypeFor(name),
+			}
+			if compressibleAsset(name) && len(data) > 512 {
+				var buffer bytes.Buffer
+				writer, _ := gzip.NewWriterLevel(&buffer, gzip.BestSpeed)
+				if _, writeErr := writer.Write(data); writeErr == nil {
+					if closeErr := writer.Close(); closeErr == nil {
+						item.gzip = buffer.Bytes()
+					}
+				}
+			}
+			assetMap[name] = item
+			return nil
+		})
+	})
+	return assetMap
+}
+
+func compressibleAsset(name string) bool {
+	switch path.Ext(name) {
+	case ".html", ".css", ".js", ".svg":
+		return true
+	default:
+		return false
+	}
 }
 
 // Handler serves the embedded UI. It is meant to be mounted on "/" (the lowest
@@ -48,26 +111,69 @@ func Handler() http.Handler {
 			name = "index.html"
 		}
 
-		data, err := assets.ReadFile(name)
-		if err != nil {
+		item, ok := loadAssets()[name]
+		if !ok {
 			httperr.NotFound(w)
 			return
 		}
 
-		w.Header().Set("content-type", contentTypeFor(name))
-		// Admin UI assets ship inside the binary and change with every build,
-		// but their URLs don't (no content hashes). Without this, a CDN or the
-		// browser would keep serving the previous build's files after an
-		// upgrade - e.g. an old auth.js that still fetches the login challenge
-		// with GET instead of POST.
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("Pragma", "no-cache")
+		// Assets ship inside the binary and change only with a build, but the
+		// URLs have no content hashes. An ETag derived from the bytes means a
+		// new build is picked up on the next request while unchanged assets
+		// answer 304 instead of re-downloading ~330 KiB every reload.
+		w.Header().Set("ETag", item.etag)
+		w.Header().Set("Cache-Control", "no-cache")
+		w.Header().Set("Vary", "Accept-Encoding")
+		if etagMatches(r.Header.Get("If-None-Match"), item.etag) {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+
+		w.Header().Set("content-type", item.contentType)
+		body := item.raw
+		if item.gzip != nil && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+			w.Header().Set("Content-Encoding", "gzip")
+			body = item.gzip
+		}
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)))
 		w.WriteHeader(http.StatusOK)
 		if r.Method == http.MethodHead {
 			return
 		}
-		_, _ = w.Write(data)
+		_, _ = w.Write(body)
 	})
+}
+
+// etagMatches reports whether an If-None-Match header contains etag (weak
+// comparison is fine for our content-derived strong tag).
+func etagMatches(header, etag string) bool {
+	for _, part := range strings.Split(header, ",") {
+		candidate := strings.TrimSpace(part)
+		candidate = strings.TrimPrefix(candidate, "W/")
+		if candidate == etag {
+			return true
+		}
+	}
+	return false
+}
+
+func acceptsGzip(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		token := strings.TrimSpace(part)
+		if token == "" {
+			continue
+		}
+		if semicolon := strings.IndexByte(token, ';'); semicolon >= 0 {
+			if strings.Contains(token[semicolon+1:], "q=0") {
+				continue
+			}
+			token = strings.TrimSpace(token[:semicolon])
+		}
+		if strings.EqualFold(token, "gzip") {
+			return true
+		}
+	}
+	return false
 }
 
 func contentTypeFor(name string) string {

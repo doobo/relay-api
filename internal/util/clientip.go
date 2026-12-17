@@ -21,7 +21,10 @@ func ClientIP(r *http.Request) string {
 		}
 	}
 	if forwarded := r.Header.Get("X-Forwarded-For"); forwarded != "" {
-		if first := strings.TrimSpace(strings.Split(forwarded, ",")[0]); first != "" {
+		if comma := strings.IndexByte(forwarded, ','); comma >= 0 {
+			forwarded = forwarded[:comma]
+		}
+		if first := strings.TrimSpace(forwarded); first != "" {
 			return first
 		}
 	}

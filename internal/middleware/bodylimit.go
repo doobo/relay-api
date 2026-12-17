@@ -50,11 +50,26 @@ func BodyParser(maxBytes int64) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Body != nil {
-				if declared, err := strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64); err == nil && declared > maxBytes {
+				declared, declaredErr := strconv.ParseInt(r.Header.Get("Content-Length"), 10, 64)
+				if declaredErr == nil && declared > maxBytes {
 					writeTooLarge(w, maxBytes)
 					return
 				}
-				data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBytes))
+				reader := http.MaxBytesReader(w, r.Body, maxBytes)
+				var (
+					data []byte
+					err  error
+				)
+				if declaredErr == nil && declared > 0 && declared <= maxBytes {
+					// Pre-size the buffer from the declared length: large agent
+					// requests otherwise pay repeated grow+copy cycles in
+					// io.ReadAll.
+					buffer := bytes.NewBuffer(make([]byte, 0, declared))
+					_, err = buffer.ReadFrom(reader)
+					data = buffer.Bytes()
+				} else {
+					data, err = io.ReadAll(reader)
+				}
 				if err != nil {
 					writeTooLarge(w, maxBytes)
 					return

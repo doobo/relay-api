@@ -92,3 +92,62 @@ func TestFetchUpstreamHeaderTimeoutStopsAtHeaders(t *testing.T) {
 		t.Fatalf("body = %q", body)
 	}
 }
+
+func TestFetchUpstreamDoesNotRequestTransparentGzip(t *testing.T) {
+	var sawAcceptEncoding string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawAcceptEncoding = r.Header.Get("Accept-Encoding")
+		w.Header().Set("content-type", "application/json")
+		_, _ = io.WriteString(w, `{"ok":true}`)
+	}))
+	defer server.Close()
+
+	response, err := FetchUpstream(context.Background(), server.URL, FetchOptions{Method: http.MethodGet})
+	if err != nil {
+		t.Fatalf("fetch: %v", err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	if string(body) != `{"ok":true}` {
+		t.Fatalf("body = %q", body)
+	}
+	if sawAcceptEncoding != "" {
+		t.Fatalf("Accept-Encoding = %q, want empty (no transparent gzip)", sawAcceptEncoding)
+	}
+}
+
+func TestHeaderBlocklistCanonicalAndMixedCase(t *testing.T) {
+	headers := http.Header{
+		"Authorization":   []string{"secret"},
+		"Content-Type":    []string{"application/json"},
+		"X-Custom-Header": []string{"v"},
+		"X-Forwarded-For": []string{"1.2.3.4"},
+		"user-agent":      []string{"ua"},
+	}
+	forwarded := ForwardedRequestHeader(headers)
+	if forwarded.Get("Authorization") != "" {
+		t.Fatal("authorization must be blocked")
+	}
+	for _, name := range []string{"Content-Type", "X-Custom-Header", "X-Forwarded-For"} {
+		if forwarded.Get(name) != headers.Get(name) {
+			t.Fatalf("header %s = %q, want %q", name, forwarded.Get(name), headers.Get(name))
+		}
+	}
+	if filtered := FilterRequestHeaders(map[string]string{"Authorization": "x", "X-Key": "y"}); filtered["Authorization"] != "" || filtered["X-Key"] != "y" {
+		t.Fatalf("filtered = %v", filtered)
+	}
+	responses := http.Header{
+		"Content-Encoding": []string{"gzip"},
+		"Set-Cookie":       []string{"a=b"},
+		"Content-Type":     []string{"text/plain"},
+		"X-Trace":          []string{"t"},
+	}
+	copied := make(http.Header)
+	CopyResponseHeaders(copied, responses)
+	if copied.Get("Content-Encoding") != "" || copied.Get("Set-Cookie") != "" {
+		t.Fatalf("blocked response headers leaked: %v", copied)
+	}
+	if copied.Get("Content-Type") != "text/plain" || copied.Get("X-Trace") != "t" {
+		t.Fatalf("copied = %v", copied)
+	}
+}

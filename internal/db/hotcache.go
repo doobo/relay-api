@@ -47,6 +47,34 @@ func invalidateAPIKeyCache() {
 	apiKeyCacheMu.Unlock()
 }
 
+// Executor token cache. Every executor API request authenticates by token
+// hash, which used to be a SQLite lookup with no cache. Mutations invalidate
+// the whole cache (executors are few), and presence touches also invalidate so
+// the NextAuth read refreshes last_seen_at for the touch throttle.
+var (
+	executorTokenCacheMu sync.RWMutex
+	executorTokenCache   = make(map[string]AIExecutorRow)
+)
+
+func cachedExecutorByToken(hash string) (AIExecutorRow, bool) {
+	executorTokenCacheMu.RLock()
+	row, ok := executorTokenCache[hash]
+	executorTokenCacheMu.RUnlock()
+	return row, ok
+}
+
+func storeExecutorByToken(hash string, row AIExecutorRow) {
+	executorTokenCacheMu.Lock()
+	executorTokenCache[hash] = row
+	executorTokenCacheMu.Unlock()
+}
+
+func invalidateExecutorTokenCache() {
+	executorTokenCacheMu.Lock()
+	executorTokenCache = make(map[string]AIExecutorRow)
+	executorTokenCacheMu.Unlock()
+}
+
 // Quota counters. The SQL aggregate (APIKeyQuotaUsage) is a scan over the
 // key's usage_logs rows; running it on every request is the most expensive
 // thing on the auth path once quotas are configured. Counters are loaded once
@@ -222,6 +250,7 @@ func APIKeyQuotaUsageCached(keyID int64) (QuotaUsage, error) {
 func resetHotCaches() {
 	aiResourceGeneration.Add(1)
 	invalidateAPIKeyCache()
+	invalidateExecutorTokenCache()
 	clearQuotaTracking()
 	quotaMu.Lock()
 	quotaCounters = make(map[int64]*quotaCounter)

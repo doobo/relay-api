@@ -75,14 +75,23 @@ func resolveAISession(r *http.Request) string {
 // sanitizeSession strips control characters and caps the length so the value is
 // always safe to emit as a header.
 func sanitizeSession(value string) string {
-	cleaned := strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return -1
+	needsClean := false
+	for index := 0; index < len(value); index++ {
+		if c := value[index]; c < 0x20 || c == 0x7f {
+			needsClean = true
+			break
 		}
-		return r
-	}, value)
-	if len(cleaned) > 200 {
-		return cleaned[:200]
 	}
-	return cleaned
+	if needsClean {
+		value = strings.Map(func(r rune) rune {
+			if r < 0x20 || r == 0x7f {
+				return -1
+			}
+			return r
+		}, value)
+	}
+	if len(value) > 200 {
+		value = value[:200]
+	}
+	return value
 }

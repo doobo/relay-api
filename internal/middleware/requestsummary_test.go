@@ -1,6 +1,10 @@
 package middleware
 
-import "testing"
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
 
 func TestRequestSummaryDecodesTopLevelFields(t *testing.T) {
 	body := &parsedBody{raw: []byte(`{
@@ -76,5 +80,76 @@ func TestRequestSummaryStreamValidity(t *testing.T) {
 	invalid, _ := (&parsedBody{raw: []byte(`{"model":"m","stream":"yes","messages":[{}]}`)}).requestSummary()
 	if invalid.StreamKnown {
 		t.Fatalf("invalid stream should not be authoritative: %+v", invalid)
+	}
+}
+
+func TestFastRequestSummaryMatchesEncodingJSON(t *testing.T) {
+	cases := []string{
+		`{}`,
+		`{"model":"m","stream":true,"messages":[{"role":"user","content":"hi"}],"temperature":0.5,"max_tokens":10,"user":"alice","metadata":{"user_id":"u1"}}`,
+		`{"messages":[{"role":"user","content":"line1\nline2 \"quoted\" \u00e9"}],"model":"m","tools":[{"type":"function","function":{"name":"x","parameters":{"type":"object","properties":{"a":{"type":"string"}}}}}]}`,
+		`{"model":123,"stream":"yes","messages":{},"temperature":null,"max_tokens":"10","user":42,"metadata":"x"}`,
+		`{"metadata":{"user_id":123,"other":[1,true,null,{"k":"v"}]},"messages":[]}`,
+		`{"model":"m","model":"n"}`,
+		`{"Model":"m"}`,
+		`{"stream":true,"messages":[{}],"user":"bob","metadata":{"user_id":"u2"}}`,
+		`{"messages":[{"content":"escaped backslash \\\\ and slash \/ and tab \t"}]}`,
+		`{"temperature":1e2,"max_tokens":-3,"messages":[null,true,false,1.5e-2]}`,
+		`{"model":"m","unknown":{"nested":[{"x":"}]"}]}}`,
+	}
+	for _, raw := range cases {
+		t.Run(raw, func(t *testing.T) {
+			body := &parsedBody{raw: []byte(raw)}
+			got, gotOK := body.requestSummary()
+			var fields summaryFields
+			expectedOK := json.Unmarshal([]byte(raw), &fields) == nil
+			var want RequestSummary
+			if expectedOK {
+				want = fields.summary()
+			}
+			if gotOK != expectedOK || !summaryEqual(got, want) {
+				t.Fatalf("summary = %+v ok=%v, want %+v ok=%v", got, gotOK, want, expectedOK)
+			}
+		})
+	}
+	// A realistic large agent body must take the fast path, not fall back.
+	nested := strings.Repeat(`{"role":"user","content":"hello \"world\"\n"},`, 2000)
+	large := `{"model":"alias","stream":true,"messages":[` + nested + `{}],"tools":[{"type":"function","function":{"name":"x"}}],"user":"agent","metadata":{"user_id":"u"}}`
+	if summary, ok, handled := fastRequestSummary([]byte(large)); !handled || !ok || summary.Model != "alias" || !summary.Stream || !summary.HasMessages || summary.UserID != "u" {
+		t.Fatalf("large summary handled=%v ok=%v summary=%+v", handled, ok, summary)
+	}
+}
+
+func summaryEqual(a, b RequestSummary) bool {
+	if a.Model != b.Model || a.Stream != b.Stream || a.StreamKnown != b.StreamKnown ||
+		a.HasMessages != b.HasMessages || a.User != b.User || a.UserID != b.UserID {
+		return false
+	}
+	if (a.Temperature == nil) != (b.Temperature == nil) {
+		return false
+	}
+	if a.Temperature != nil && *a.Temperature != *b.Temperature {
+		return false
+	}
+	if (a.MaxTokens == nil) != (b.MaxTokens == nil) {
+		return false
+	}
+	if a.MaxTokens != nil && *a.MaxTokens != *b.MaxTokens {
+		return false
+	}
+	return true
+}
+
+func BenchmarkRequestSummaryLarge(b *testing.B) {
+	nested := strings.Repeat(`{"role":"user","content":"hello \"world\"\n"},`, 2000)
+	raw := []byte(`{"model":"alias","stream":true,"messages":[` + nested + `{}],"tools":[{"type":"function","function":{"name":"x"}}]}`)
+	b.SetBytes(int64(len(raw)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		body := &parsedBody{raw: raw}
+		if _, ok := body.requestSummary(); !ok {
+			b.Fatal("summary failed")
+		}
 	}
 }

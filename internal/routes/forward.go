@@ -67,11 +67,11 @@ func (h *ForwardRoutes) handle(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var targetURL *string
-	var upstreamHeaders map[string]string
+	var upstreamHeaders http.Header
 	var headerSnapshots func() (*string, *string)
 	if h.cfg.UsageHeaderSnapshots {
 		headerSnapshots = func() (*string, *string) {
-			return snapshotHTTPHeaders(r.Header), snapshotHeaderMap(upstreamHeaders)
+			return snapshotHTTPHeaders(r.Header), snapshotHTTPHeaders(upstreamHeaders)
 		}
 	}
 	record := func(status int, errMsg *string) {
@@ -148,11 +148,11 @@ func (h *ForwardRoutes) handle(w http.ResponseWriter, r *http.Request) {
 			renderedConfigHeaders[key] = asString(template.Render(templateContext))
 		}
 	}
-	upstreamHeaders = util.ForwardedRequestHeaders(r.Header)
+	upstreamHeaders = util.ForwardedRequestHeader(r.Header)
 	for key, value := range renderedConfigHeaders {
-		upstreamHeaders[key] = value
+		upstreamHeaders.Set(key, value)
 	}
-	upstreamHeaders["x-request-id"] = requestID
+	upstreamHeaders.Set("x-request-id", requestID)
 
 	if apiConfig.APIKey != nil && *apiConfig.APIKey != "" {
 		plaintext, err := configAPIKey(h.secrets, apiConfig)
@@ -160,8 +160,8 @@ func (h *ForwardRoutes) handle(w http.ResponseWriter, r *http.Request) {
 			internalError(w, "decrypt api config key", err)
 			return
 		}
-		if plaintext != "" && !hasHeader(renderedConfigHeaders, "authorization") {
-			upstreamHeaders["authorization"] = "Bearer " + plaintext
+		if plaintext != "" && !hasHeader(upstreamHeaders, "authorization") {
+			upstreamHeaders.Set("authorization", "Bearer "+plaintext)
 		}
 	}
 
@@ -208,7 +208,7 @@ func (h *ForwardRoutes) handle(w http.ResponseWriter, r *http.Request) {
 
 	response, err := util.FetchUpstream(r.Context(), "", util.FetchOptions{
 		Method:    method,
-		Headers:   upstreamHeaders,
+		Header:    upstreamHeaders,
 		Body:      requestBody,
 		TimeoutMs: timeoutMs,
 		URL:       parsedURL,
@@ -418,7 +418,7 @@ func asString(value any) string {
 	}
 }
 
-func hasHeader(headers map[string]string, name string) bool {
+func hasHeader(headers http.Header, name string) bool {
 	for key := range headers {
 		if strings.EqualFold(key, name) {
 			return true
