@@ -1162,6 +1162,19 @@ dialog h4 {
     width: 100%;
   }
 
+  /* The two usage filter buttons share one row inside .filter-actions.
+     Without this override the generic mobile width:100% rule gives each
+     button the full row, so the pair overflows the page by 100% + gap. */
+  .usage-filters .filter-actions {
+    width: 100%;
+  }
+
+  .usage-filters .filter-actions button {
+    flex: 1 1 0;
+    width: auto;
+    min-width: 0;
+  }
+
   .info-list > div {
     flex-direction: column;
     gap: 2px;
