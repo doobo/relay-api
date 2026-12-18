@@ -209,7 +209,7 @@ function openKeyDialog(mode, key) {
   form.elements.customToken.value = "";
   form.elements.resetToken.checked = false;
   el("keyDialogTitle").textContent = mode === "edit" ? `Edit API key: ${key.name}` : "Add API key";
-  el("keyDialogSubmit").textContent = mode === "edit" ? "Save" : "Create";
+  el("keyDialogSubmit").querySelector(".btn-label").textContent = mode === "edit" ? "Save" : "Create";
   el("newKeyBanner").classList.add("hidden");
 
   if (key) {

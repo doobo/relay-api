@@ -137,7 +137,9 @@ export function askConfirm({ title, message = "", confirmLabel = "Delete", actio
   const hint = el("confirmDialogMessage");
   hint.textContent = message;
   hint.classList.toggle("hidden", !message);
-  confirm.textContent = confirmLabel;
+  const label = confirm.querySelector(".btn-label");
+  if (label) label.textContent = confirmLabel;
+  else confirm.textContent = confirmLabel;
   clearNotice(form);
 
   form.onsubmit = async (event) => {
@@ -225,10 +227,12 @@ export function bindCollapsible(toggleId, targetId) {
 
   toggle.classList.add("collapse-toggle");
 
-  const caret = document.createElement("span");
-  caret.className = "caret";
+  const caret = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  caret.setAttribute("class", "ui-icon caret");
   caret.setAttribute("aria-hidden", "true");
-  caret.textContent = "▾";
+  const caretUse = document.createElementNS("http://www.w3.org/2000/svg", "use");
+  caretUse.setAttribute("href", "#feather-chevron-down");
+  caret.appendChild(caretUse);
   toggle.appendChild(caret);
 
   let open = false;

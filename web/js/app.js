@@ -6,6 +6,7 @@
 import { getToken, onTokenChange } from "./core/api.js";
 import { initAuth } from "./core/auth.js";
 import { el } from "./core/dom.js";
+import { initPasswordToggles } from "./core/password.js";
 import { loadRole } from "./core/perms.js";
 import { initTabBar, refreshActiveTab, registerTab, restoreTabFromHash, selectTab } from "./core/tabs.js";
 import { initTheme } from "./core/theme.js";
@@ -41,6 +42,7 @@ function init() {
   // reload keeps the user where they were.
   restoreTabFromHash();
   initTheme();
+  initPasswordToggles();
   initAuth();
   initTitleRefresh();
   initProviders();

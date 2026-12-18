@@ -176,7 +176,7 @@ function openProjectDialog(mode, project) {
   form.dataset.id = project ? String(project.id) : "";
   form.elements.enabled.checked = true;
   el("aiProjectDialogTitle").textContent = mode === "edit" && project ? `Edit project ${project.code}` : "New AI project";
-  el("aiProjectSubmit").textContent = mode === "edit" ? "Save" : "Create";
+  el("aiProjectSubmit").querySelector(".btn-label").textContent = mode === "edit" ? "Save" : "Create";
   if (mode === "edit" && project) {
     form.elements.code.value = project.code;
     form.elements.name.value = project.name;
@@ -344,7 +344,7 @@ function openTaskDialog(mode, task) {
   form.dataset.mode = mode;
   form.elements.priority.value = "100";
   el("aiTaskDialogTitle").textContent = mode === "edit" && task ? `Edit ${task.prefix}` : "New AI task";
-  el("aiTaskDialogSubmit").textContent = mode === "edit" ? "Save" : "Create";
+  el("aiTaskDialogSubmit").querySelector(".btn-label").textContent = mode === "edit" ? "Save" : "Create";
 
   const preferred = task?.project_id ?? state.currentProject?.id ?? state.projects.find((project) => project.enabled)?.id ?? "";
   fillTaskProjectSelect(preferred, mode === "edit");

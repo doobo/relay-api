@@ -11,26 +11,15 @@
  * once, in place of the form, so reopening the dialog cannot surface it again.
  */
 
-import { api, setToken } from "../core/api.js";
-import { setSignOutStatus } from "../core/auth.js";
-import { askConfirm, badge, bindCollapsible, closeDialog, delButton, el, fillTable, fillTableMessage, openDialog, smallButton, wrapButtons } from "../core/dom.js";
+import { api } from "../core/api.js";
+import { openChangePasswordDialog } from "../core/auth.js";
+import { askConfirm, badge, bindCollapsible, closeDialog, el, fillTable, fillTableMessage, iconButton, openDialog, wrapButtons } from "../core/dom.js";
 import { fmtTime } from "../core/format.js";
 import { clearNotice, notifyError } from "../core/notice.js";
+import { MIN_PASSWORD_LENGTH, generatePassword, resetPasswordToggles } from "../core/password.js";
 import { isAdmin } from "../core/perms.js";
 
 let currentUsername = null;
-
-/**
- * Characters for a generated password. Ambiguity-prone glyphs (0/O, 1/l/I) are
- * left out so the value survives being read out loud or copied by hand.
- */
-const PASSWORD_ALPHABET = "abcdefghijkmnopqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789!@#$%^&*-_=+";
-
-/** Random password for a reset that was submitted blank. */
-function randomPassword(length = 16) {
-  const bytes = crypto.getRandomValues(new Uint8Array(length));
-  return Array.from(bytes, (b) => PASSWORD_ALPHABET[b % PASSWORD_ALPHABET.length]).join("");
-}
 
 /** Current account card: identity, auth method and password change. */
 function renderAccount(me) {
@@ -48,10 +37,10 @@ function renderAccount(me) {
     : me.user?.role === "admin" ? "admin (full access)"
     : "read-only (view only)";
 
-  // PUT /admin/auth/password only accepts a login session, so hide the form
+  // PUT /admin/auth/password only accepts a login session, so hide the button
   // (and explain why) when the caller is authenticated with the static token.
   const sessionAuth = me.via === "session";
-  el("changePwForm").classList.toggle("hidden", !sessionAuth);
+  el("changePwBtn").classList.toggle("hidden", !sessionAuth);
   el("changePwHint").textContent = sessionAuth
     ? "Changing the password signs out every session, including this one."
     : "Password changes are unavailable with the static ADMIN_TOKEN - log in with a username and password instead.";
@@ -146,8 +135,8 @@ function askDeleteUser(user) {
 
 function userActions(u, isSelf) {
   const actions = [
-    smallButton("Reset password", () => openResetDialog(u)),
-    smallButton(u.enabled ? "Disable" : "Enable", async () => {
+    iconButton("Reset password", "key", () => openResetDialog(u), { className: "secondary" }),
+    iconButton(u.enabled ? "Disable account" : "Enable account", "power", async () => {
       try {
         await api(`/admin/auth/users/${u.id}`, {
           method: "PUT",
@@ -157,13 +146,13 @@ function userActions(u, isSelf) {
       } catch (e) {
         showUsersNotice(e.message);
       }
-    }),
+    }, { className: "secondary" }),
   ];
   if (!isSelf) {
     // One field, so a button beats a dialog. The server refuses to demote the
     // last admin, and that message shows in the panel notice above.
     actions.push(
-      smallButton(u.role === "admin" ? "Make read-only" : "Make admin", async () => {
+      iconButton(u.role === "admin" ? "Make read-only" : "Make admin", "shield", async () => {
         try {
           await api(`/admin/auth/users/${u.id}`, {
             method: "PUT",
@@ -173,9 +162,9 @@ function userActions(u, isSelf) {
         } catch (e) {
           showUsersNotice(e.message);
         }
-      }),
+      }, { className: "secondary" }),
     );
-    actions.push(delButton(() => askDeleteUser(u)));
+    actions.push(iconButton("Delete account", "trash-2", () => askDeleteUser(u), { className: "danger" }));
   }
   return wrapButtons(...actions);
 }
@@ -184,37 +173,21 @@ function userActions(u, isSelf) {
 function openResetDialog(user) {
   const form = el("resetPwForm");
   form.reset();
+  resetPasswordToggles(form);
   form.classList.remove("hidden");
   el("resetPwResult").classList.add("hidden");
   clearNotice(form);
   el("resetPwUser").textContent = user.username;
   openDialog("resetPwDialog");
+  setTimeout(() => el("resetPwNew").focus(), 0);
 }
 
 export function initSettings() {
   const addUser = bindCollapsible("addUserToggle", "adminUserForm");
 
-  el("changePwForm").onsubmit = async (event) => {
-    event.preventDefault();
-    clearNotice(event.target);
-    const form = new FormData(event.target);
-    try {
-      await api("/admin/auth/password", {
-        method: "PUT",
-        body: JSON.stringify({
-          currentPassword: form.get("currentPassword"),
-          newPassword: form.get("newPassword"),
-        }),
-      });
-      event.target.reset();
-      // The server invalidated every session, so this one ends too. The message
-      // rides along to the login page's own notice line rather than a toast.
-      setSignOutStatus("Password changed - sign in again with the new password.");
-      setToken("");
-    } catch (e) {
-      notifyError(e.message, { form: event.target });
-    }
-  };
+  // The shared account password dialog lives in core/auth.js; Settings just
+  // provides a second entry point to it.
+  el("changePwBtn").onclick = () => openChangePasswordDialog();
 
   el("ipAccessForm").onsubmit = async (event) => {
     event.preventDefault();
@@ -262,10 +235,24 @@ export function initSettings() {
     const form = event.target;
     clearNotice(form);
     const username = el("resetPwUser").textContent;
-    const typed = new FormData(form).get("newPassword");
+    const data = new FormData(form);
+    const typed = String(data.get("newPassword") || "");
+    const confirmed = String(data.get("confirmPassword") || "");
+    if (typed !== confirmed) {
+      notifyError("The new passwords do not match.", { form });
+      el("resetPwConfirm").focus();
+      return;
+    }
+    if (typed && typed.length < MIN_PASSWORD_LENGTH) {
+      notifyError(`New password must be at least ${MIN_PASSWORD_LENGTH} characters.`, { form });
+      el("resetPwNew").focus();
+      return;
+    }
     // Blank means "pick one for me"; the value is shown once when we do.
     const generated = !typed;
-    const newPassword = generated ? randomPassword() : typed;
+    const newPassword = generated ? generatePassword() : typed;
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
     try {
       const users = await api("/admin/auth/users");
       const target = users.data.find((u) => u.username === username);
@@ -275,6 +262,8 @@ export function initSettings() {
         body: JSON.stringify({ newPassword }),
       });
       clearUsersNotices();
+      form.reset();
+      resetPasswordToggles(form);
       loadSettings();
       // A password the admin typed is already known; only a generated one has
       // to be handed over, and only here (the form gives way to the result).
@@ -285,6 +274,8 @@ export function initSettings() {
       el("resetPwResult").classList.remove("hidden");
     } catch (e) {
       notifyError(e.message, { form });
+    } finally {
+      if (submit) submit.disabled = false;
     }
   };
 

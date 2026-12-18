@@ -77,7 +77,7 @@ function openProviderDialog(mode, p) {
   form.dataset.id = p ? String(p.id) : "";
   form.elements.enabled.checked = true;
   el("providerDialogTitle").textContent = mode === "edit" && p ? `Edit provider ${p.name}` : "Add provider";
-  el("providerEditSubmit").textContent = mode === "edit" ? "Save" : "Create";
+  el("providerEditSubmit").querySelector(".btn-label").textContent = mode === "edit" ? "Save" : "Create";
 
   if (mode === "edit" && p) {
     form.elements.name.value = p.name;

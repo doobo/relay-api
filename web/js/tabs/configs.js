@@ -121,7 +121,7 @@ function openConfigDialog(mode, cfg) {
   const title = el("configDialogTitle");
   if (mode === "edit" && cfg) title.replaceChildren("Edit config: ", nameWithTag(cfg));
   else title.textContent = "Add config";
-  el("configDialogSubmit").textContent = mode === "edit" ? "Save" : "Create";
+  el("configDialogSubmit").querySelector(".btn-label").textContent = mode === "edit" ? "Save" : "Create";
 
   if (mode === "edit" && cfg) {
     form.elements.name.value = cfg.name;

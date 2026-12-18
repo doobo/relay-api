@@ -1,13 +1,16 @@
 /** Session lifecycle: the login page, logout, and the header account menu. */
 
 import { api, getToken, onTokenChange, setToken } from "./api.js";
-import { el } from "./dom.js";
+import { closeDialog, el, openDialog } from "./dom.js";
 import { clearNotice, notifyError } from "./notice.js";
+import { MIN_PASSWORD_LENGTH, resetPasswordToggles, validatePasswordChange } from "./password.js";
 import { loadRole } from "./perms.js";
 import { selectTab } from "./tabs.js";
 
 let wasLoggedIn = false;
 let pendingSignOutStatus = null;
+let loginPending = false;
+let passwordPending = false;
 
 /**
  * Message the login page shows after a sign-out the user triggered (a password
@@ -40,13 +43,22 @@ function renderAuthUi(loggedIn) {
   }
   wasLoggedIn = loggedIn;
 
-  if (!loggedIn) closeUserMenu();
+  if (!loggedIn) {
+    closeUserMenu();
+    // A session can expire while a dialog is open; modal dialogs live above
+    // the login view, so close them rather than leave them covering it.
+    for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
+    el("changePasswordBtn").classList.add("hidden");
+  }
   if (loggedIn) {
     // loadRole() also records the role for core/perms.js, so the header name
     // and the read-only decision come from the same /me call.
     loadRole()
       .then((me) => {
         el("authUser").textContent = me.user ? me.user.username : "admin token";
+        // Only login sessions can change their password; the static
+        // ADMIN_TOKEN has no account row.
+        el("changePasswordBtn").classList.toggle("hidden", !(me.via === "session" && me.user));
       })
       .catch(() => {});
   }
@@ -67,11 +79,14 @@ function initUserMenu() {
   const panel = el("userMenuPanel");
 
   el("userMenuToggle").onclick = () => openUserMenu(panel.classList.contains("hidden"));
-  // Both entries leave the menu (one jumps to Settings, one logs out), so the
-  // menu closes either way.
+  // Every entry leaves the menu, so close it before the action runs.
   el("accountMenuBtn").addEventListener("click", () => {
     closeUserMenu();
     selectTab("settings");
+  });
+  el("changePasswordBtn").addEventListener("click", () => {
+    closeUserMenu();
+    openChangePasswordDialog();
   });
   el("logoutBtn").addEventListener("click", closeUserMenu);
 
@@ -188,19 +203,25 @@ async function postLogin(body) {
 
 export function initAuth() {
   const loginForm = el("loginForm");
+  const changeForm = el("changePasswordForm");
 
   // A real form, so Enter submits it natively on every platform.
   loginForm.onsubmit = async (event) => {
     event.preventDefault();
+    if (loginPending) return;
     clearNotice(loginForm);
     const username = el("loginUsername").value.trim();
     const password = el("loginPassword").value;
     if (!username || !password) return notifyError("Enter username and password.", { form: loginForm });
+
+    loginPending = true;
+    setLoginBusy(true);
     try {
       // The password never leaves the browser in the clear.
       try {
         const res = await postLogin(await buildLoginBody(username, password));
         loginForm.reset();
+        resetPasswordToggles(loginForm);
         setToken(res.token);
       } catch (e) {
         // One transparent retry with a fresh challenge: the first attempt may
@@ -209,11 +230,15 @@ export function initAuth() {
         if (!isStaleChallengeError(e)) throw e;
         const res = await postLogin(await buildLoginBody(username, password));
         loginForm.reset();
+        resetPasswordToggles(loginForm);
         setToken(res.token);
       }
     } catch (e) {
       notifyError(`Login failed: ${e.message}`, { form: loginForm });
       el("loginPassword").focus();
+    } finally {
+      loginPending = false;
+      setLoginBusy(false);
     }
   };
 
@@ -221,6 +246,54 @@ export function initAuth() {
   for (const id of ["loginUsername", "loginPassword"]) {
     el(id).addEventListener("input", () => clearNotice(loginForm));
   }
+
+  // Self-service password change, opened from the account menu or Settings.
+  el("changePasswordCancel").onclick = () => closeDialog("changePasswordDialog");
+  el("changePasswordDialog").addEventListener("close", () => resetChangePasswordForm());
+  changeForm.onsubmit = async (event) => {
+    event.preventDefault();
+    if (passwordPending) return;
+    clearNotice(changeForm);
+    const current = changeForm.elements.currentPassword.value;
+    const next = changeForm.elements.newPassword.value;
+    const confirm = changeForm.elements.confirmPassword.value;
+    const problem = validatePasswordChange(current, next, confirm);
+    if (problem) {
+      notifyError(problem, { form: changeForm });
+      const focusId = !current
+        ? "changePwCurrent"
+        : next.length < MIN_PASSWORD_LENGTH || next === current
+          ? "changePwNew"
+          : "changePwConfirm";
+      el(focusId).focus();
+      return;
+    }
+
+    const submit = el("changePasswordSubmit");
+    passwordPending = true;
+    submit.disabled = true;
+    try {
+      await api("/admin/auth/password", {
+        method: "PUT",
+        body: JSON.stringify({ currentPassword: current, newPassword: next }),
+      });
+      changeForm.reset();
+      resetPasswordToggles(changeForm);
+      closeDialog("changePasswordDialog");
+      // The server invalidated every session, so this one ends too. The
+      // message rides along to the login page's own notice line.
+      setSignOutStatus("Password changed - sign in again with the new password.");
+      setToken("");
+    } catch (e) {
+      // A rejected session has already cleared the token and closed the
+      // dialog; only account-level failures (wrong current password, ...)
+      // belong inline in the still-open form.
+      if (getToken()) notifyError(e.message, { form: changeForm });
+    } finally {
+      passwordPending = false;
+      submit.disabled = false;
+    }
+  };
 
   el("logoutBtn").onclick = async () => {
     try {
@@ -233,4 +306,35 @@ export function initAuth() {
 
   onTokenChange(renderAuthUi);
   renderAuthUi(Boolean(getToken()));
+}
+
+/** Switch the login button into its pending state while credentials verify. */
+function setLoginBusy(busy) {
+  const button = el("loginBtn");
+  const icon = button.querySelector(".login-submit-icon");
+  const use = icon?.querySelector("use");
+  const label = button.querySelector(".btn-label");
+  button.disabled = busy;
+  button.classList.toggle("is-busy", busy);
+  if (busy) button.setAttribute("aria-busy", "true");
+  else button.removeAttribute("aria-busy");
+  if (use) use.setAttribute("href", busy ? "#feather-refresh-cw" : "#feather-log-in");
+  if (icon) icon.classList.toggle("spin", busy);
+  if (label) label.textContent = busy ? "Signing in…" : "Log in";
+}
+
+/** Clear a password dialog back to a fresh, masked form. */
+function resetChangePasswordForm() {
+  const form = el("changePasswordForm");
+  form.reset();
+  resetPasswordToggles(form);
+  clearNotice(form);
+  el("changePasswordSubmit").disabled = false;
+}
+
+/** Open the self-service password change dialog. */
+export function openChangePasswordDialog() {
+  resetChangePasswordForm();
+  openDialog("changePasswordDialog");
+  setTimeout(() => el("changePwCurrent").focus(), 0);
 }

@@ -27,7 +27,7 @@
 
 /* The appearance picker is pinned to the page corner here; with the app shell
    visible the same control lives in the header. */
-.login-view .theme-select {
+.login-view .login-theme {
   position: absolute;
   top: 24px;
   right: 24px;
@@ -191,6 +191,22 @@
   color: var(--text);
 }
 
+/* Icon + native select pair (appearance pickers). The icon is decorative and
+   never steals pointer events from the select beside it. */
+.select-with-icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+}
+
+.select-with-icon > .ui-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  pointer-events: none;
+}
+
 .user-name {
   font-size: 13px;
   color: var(--muted);
@@ -205,7 +221,7 @@
 .user-menu-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   background: transparent;
   border: 1px solid var(--border);
   color: var(--text);
@@ -216,9 +232,18 @@
   border-color: var(--border-strong);
 }
 
+.user-menu-toggle .ui-icon {
+  width: 14px;
+  height: 14px;
+}
+
 .user-menu-toggle .caret {
-  font-size: 10px;
   color: var(--muted);
+  transition: transform 140ms ease;
+}
+
+.user-menu-toggle[aria-expanded="true"] .caret {
+  transform: rotate(180deg);
 }
 
 .user-menu-panel {
@@ -229,7 +254,7 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  min-width: 180px;
+  min-width: 190px;
   padding: 6px;
   background: var(--panel);
   border: 1px solid var(--border);
@@ -237,7 +262,33 @@
   box-shadow: 0 10px 30px var(--shadow-lg);
 }
 
+/* Mobile appearance picker lives inside the account menu so the header keeps
+   its width; on wider screens the header picker is always visible instead. */
+.user-menu-theme {
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  margin-bottom: 2px;
+  border-bottom: 1px solid var(--border);
+  font-size: 12.5px;
+  color: var(--muted);
+}
+
+.user-menu-theme > span {
+  flex: 1;
+  text-align: left;
+}
+
+.user-menu-theme select {
+  max-width: 120px;
+}
+
 .user-menu-panel button {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 8px;
   width: 100%;
   padding: 9px 12px;
   background: none;
@@ -246,6 +297,11 @@
   color: var(--text);
   font-size: 13px;
   text-align: left;
+}
+
+.user-menu-panel button .ui-icon {
+  width: 14px;
+  height: 14px;
 }
 
 .user-menu-panel button:hover {
@@ -281,6 +337,9 @@
 
 .tabs button {
   flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   background: none;
   border: none;
   border-radius: 0;
@@ -292,6 +351,12 @@
   transition: color 140ms ease, border-color 140ms ease;
 }
 
+.tabs button .ui-icon {
+  width: 15px;
+  height: 15px;
+  opacity: 0.8;
+}
+
 .tabs button:hover {
   background: none;
   color: var(--text);
@@ -301,6 +366,11 @@
   color: var(--text);
   border-bottom-color: var(--accent);
   font-weight: 600;
+}
+
+.tabs button.active .ui-icon {
+  opacity: 1;
+  color: var(--accent);
 }
 
 /* ------------------------------------------------------------------- main */
@@ -448,6 +518,23 @@ h2 {
     height: 22px;
   }
 
+  .header-actions {
+    gap: 6px;
+  }
+
+  /* The header picker yields to the copy inside the account menu. */
+  .header-theme {
+    display: none;
+  }
+
+  .user-menu-theme {
+    display: flex;
+  }
+
+  .user-menu-toggle {
+    padding: 6px 8px;
+  }
+
   .user-name {
     max-width: 30vw;
     overflow: hidden;
@@ -487,7 +574,7 @@ h2 {
     font-size: 22px;
   }
 
-  .login-view .theme-select {
+  .login-view .login-theme {
     top: 16px;
     right: 16px;
   }

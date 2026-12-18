@@ -105,7 +105,7 @@ function openModelDialog(mode, m) {
   form.dataset.id = m ? String(m.id) : "";
   form.elements.enabled.checked = true;
   el("modelDialogTitle").textContent = mode === "edit" && m ? `Edit model ${m.name}` : "Add model";
-  el("modelEditSubmit").textContent = mode === "edit" ? "Save" : "Create";
+  el("modelEditSubmit").querySelector(".btn-label").textContent = mode === "edit" ? "Save" : "Create";
 
   if (mode === "edit" && m) {
     const provider = cachedProviders().find((p) => p.id === m.provider_id);
