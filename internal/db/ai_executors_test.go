@@ -288,6 +288,13 @@ func TestOldAITaskStatusRebuild(t *testing.T) {
 	if old.ExecutorGroup != "default" {
 		t.Fatalf("new column default = %q", old.ExecutorGroup)
 	}
+	oldProject, err := GetAIProject(1)
+	if err != nil || oldProject == nil {
+		t.Fatalf("old project: %+v, %v", oldProject, err)
+	}
+	if oldProject.DefaultExecutorGroup != "default" {
+		t.Fatalf("project default_executor_group migration = %q", oldProject.DefaultExecutorGroup)
+	}
 	if _, err := Get().Exec(`UPDATE ai_tasks SET status = 4 WHERE id = 1`); err != nil {
 		t.Fatalf("status 4 rejected after rebuild: %v", err)
 	}

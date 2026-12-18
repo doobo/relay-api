@@ -59,6 +59,7 @@ type aiProjectDTO struct {
 	Code                 string  `json:"code"`
 	Name                 string  `json:"name"`
 	Workdir              string  `json:"workdir"`
+	DefaultExecutorGroup string  `json:"default_executor_group"`
 	Description          *string `json:"description"`
 	PromptTemplate       *string `json:"prompt_template"`
 	VerifyPromptTemplate *string `json:"verify_prompt_template"`
@@ -69,11 +70,16 @@ type aiProjectDTO struct {
 }
 
 func toAIProjectDTO(project db.AIProjectRow) aiProjectDTO {
+	group := project.DefaultExecutorGroup
+	if group == "" {
+		group = "default"
+	}
 	return aiProjectDTO{
 		ID:                   project.ID,
 		Code:                 project.Code,
 		Name:                 project.Name,
 		Workdir:              project.Workdir,
+		DefaultExecutorGroup: group,
 		Description:          project.Description,
 		PromptTemplate:       project.PromptTemplate,
 		VerifyPromptTemplate: project.VerifyPromptTemplate,
@@ -82,6 +88,18 @@ func toAIProjectDTO(project db.AIProjectRow) aiProjectDTO {
 		CreatedAt:            project.CreatedAt,
 		UpdatedAt:            project.UpdatedAt,
 	}
+}
+
+func normalizeProjectExecutorGroup(w http.ResponseWriter, raw *string) (string, bool) {
+	if raw == nil || strings.TrimSpace(*raw) == "" {
+		return "default", true
+	}
+	group, ok := normalizeExecutorGroup(*raw)
+	if !ok {
+		invalidRequest(w, "defaultExecutorGroup must match [A-Za-z0-9][A-Za-z0-9_-]{0,31}")
+		return "", false
+	}
+	return group, true
 }
 
 type aiTaskDTO struct {
@@ -235,12 +253,17 @@ func (h *AITaskAdmin) createProject(w http.ResponseWriter, r *http.Request) {
 		Code                 string  `json:"code"`
 		Name                 string  `json:"name"`
 		Workdir              string  `json:"workdir"`
+		DefaultExecutorGroup *string `json:"defaultExecutorGroup"`
 		Description          *string `json:"description"`
 		PromptTemplate       *string `json:"promptTemplate"`
 		VerifyPromptTemplate *string `json:"verifyPromptTemplate"`
 		Enabled              *bool   `json:"enabled"`
 	}
 	if _, ok := decodeBody(w, r, &body); !ok {
+		return
+	}
+	defaultGroup, ok := normalizeProjectExecutorGroup(w, body.DefaultExecutorGroup)
+	if !ok {
 		return
 	}
 	code := strings.ToUpper(strings.TrimSpace(body.Code))
@@ -268,6 +291,7 @@ func (h *AITaskAdmin) createProject(w http.ResponseWriter, r *http.Request) {
 		Code:                 code,
 		Name:                 strings.TrimSpace(body.Name),
 		Workdir:              strings.TrimSpace(body.Workdir),
+		DefaultExecutorGroup: defaultGroup,
 		Description:          emptyToNil(body.Description),
 		PromptTemplate:       emptyToNil(body.PromptTemplate),
 		VerifyPromptTemplate: emptyToNil(body.VerifyPromptTemplate),
@@ -327,6 +351,7 @@ func (h *AITaskAdmin) updateProject(w http.ResponseWriter, r *http.Request, id i
 		Code                 *string `json:"code"`
 		Name                 *string `json:"name"`
 		Workdir              *string `json:"workdir"`
+		DefaultExecutorGroup *string `json:"defaultExecutorGroup"`
 		Description          *string `json:"description"`
 		PromptTemplate       *string `json:"promptTemplate"`
 		VerifyPromptTemplate *string `json:"verifyPromptTemplate"`
@@ -341,6 +366,13 @@ func (h *AITaskAdmin) updateProject(w http.ResponseWriter, r *http.Request, id i
 		Name:    body.Name,
 		Workdir: body.Workdir,
 		Enabled: body.Enabled,
+	}
+	if body.DefaultExecutorGroup != nil {
+		group, ok := normalizeProjectExecutorGroup(w, body.DefaultExecutorGroup)
+		if !ok {
+			return
+		}
+		patch.DefaultExecutorGroup = &group
 	}
 	if body.Code != nil {
 		code := strings.ToUpper(strings.TrimSpace(*body.Code))
@@ -479,10 +511,6 @@ func (h *AITaskAdmin) createTask(w http.ResponseWriter, r *http.Request) {
 		invalidRequest(w, "projectId, title and content are required")
 		return
 	}
-	group, executorID, ok := h.resolveTaskExecutor(w, body.ExecutorGroup, body.ExecutorID, "")
-	if !ok {
-		return
-	}
 	project, err := db.GetAIProject(body.ProjectID)
 	if err != nil {
 		internalError(w, "get ai project", err)
@@ -494,6 +522,12 @@ func (h *AITaskAdmin) createTask(w http.ResponseWriter, r *http.Request) {
 	}
 	if !project.Enabled {
 		invalidRequest(w, "project is disabled")
+		return
+	}
+	// An omitted executorGroup defaults to the project's configured group; an
+	// explicit value still wins, and an executor id resolves its own group.
+	group, executorID, ok := h.resolveTaskExecutor(w, body.ExecutorGroup, body.ExecutorID, project.DefaultExecutorGroup)
+	if !ok {
 		return
 	}
 	priority := 100

@@ -198,6 +198,93 @@ func TestAITaskAdminAndCallbackFlow(t *testing.T) {
 	}
 }
 
+func TestAITaskProjectDefaultExecutorGroup(t *testing.T) {
+	harness := newAITaskHarness(t)
+
+	// Defaults to "default" when omitted.
+	recorder := harness.call(t, http.MethodPost, "/admin/ai-projects", "test-admin",
+		`{"code":"plain","name":"Plain","workdir":"/tmp/plain","enabled":true}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create plain project status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var plain aiProjectDTO
+	decodeInto(t, recorder, &plain)
+	if plain.DefaultExecutorGroup != "default" {
+		t.Fatalf("plain default group = %q, want default", plain.DefaultExecutorGroup)
+	}
+
+	// A configured project default is returned and inherited by new tasks.
+	recorder = harness.call(t, http.MethodPost, "/admin/ai-projects", "test-admin",
+		`{"code":"ops","name":"Ops","workdir":"/tmp/ops","defaultExecutorGroup":"ops","enabled":true}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create ops project status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var ops aiProjectDTO
+	decodeInto(t, recorder, &ops)
+	if ops.DefaultExecutorGroup != "ops" {
+		t.Fatalf("ops default group = %q, want ops", ops.DefaultExecutorGroup)
+	}
+
+	recorder = harness.call(t, http.MethodPost, "/admin/ai-tasks", "test-admin",
+		`{"projectId":`+strconv.FormatInt(ops.ID, 10)+`,"title":"t","content":"c"}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create inherited task status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var created struct {
+		Task  aiTaskDTO `json:"task"`
+		Token string    `json:"token"`
+	}
+	decodeInto(t, recorder, &created)
+	if created.Task.ExecutorGroup != "ops" {
+		t.Fatalf("inherited task group = %q, want ops", created.Task.ExecutorGroup)
+	}
+
+	// An explicit task group overrides the project default.
+	recorder = harness.call(t, http.MethodPost, "/admin/ai-tasks", "test-admin",
+		`{"projectId":`+strconv.FormatInt(ops.ID, 10)+`,"title":"t2","content":"c2","executorGroup":"custom"}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create explicit task status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var explicit struct {
+		Task aiTaskDTO `json:"task"`
+	}
+	decodeInto(t, recorder, &explicit)
+	if explicit.Task.ExecutorGroup != "custom" {
+		t.Fatalf("explicit task group = %q, want custom", explicit.Task.ExecutorGroup)
+	}
+
+	// Updating the project default affects later task creation.
+	recorder = harness.call(t, http.MethodPut, "/admin/ai-projects/"+strconv.FormatInt(ops.ID, 10), "test-admin",
+		`{"defaultExecutorGroup":"release"}`)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("update project status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var updated aiProjectDTO
+	decodeInto(t, recorder, &updated)
+	if updated.DefaultExecutorGroup != "release" {
+		t.Fatalf("updated default group = %q, want release", updated.DefaultExecutorGroup)
+	}
+	recorder = harness.call(t, http.MethodPost, "/admin/ai-tasks", "test-admin",
+		`{"projectId":`+strconv.FormatInt(ops.ID, 10)+`,"title":"t3","content":"c3"}`)
+	if recorder.Code != http.StatusCreated {
+		t.Fatalf("create task after update status = %d, body = %s", recorder.Code, recorder.Body.String())
+	}
+	var afterUpdate struct {
+		Task aiTaskDTO `json:"task"`
+	}
+	decodeInto(t, recorder, &afterUpdate)
+	if afterUpdate.Task.ExecutorGroup != "release" {
+		t.Fatalf("task group after update = %q, want release", afterUpdate.Task.ExecutorGroup)
+	}
+
+	// Invalid group names are rejected.
+	recorder = harness.call(t, http.MethodPost, "/admin/ai-projects", "test-admin",
+		`{"code":"bad","name":"Bad","workdir":"/tmp/bad","defaultExecutorGroup":"bad group"}`)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("invalid default group status = %d, want 400, body = %s", recorder.Code, recorder.Body.String())
+	}
+}
+
 func TestAITaskAICannotReopenAndAuthRequired(t *testing.T) {
 	harness := newAITaskHarness(t)
 	recorder := harness.call(t, http.MethodPost, "/admin/ai-projects", "test-admin",

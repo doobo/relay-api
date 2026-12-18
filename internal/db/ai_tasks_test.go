@@ -166,6 +166,49 @@ func TestAIProjectDeleteCascade(t *testing.T) {
 	}
 }
 
+func TestAIProjectDefaultExecutorGroup(t *testing.T) {
+	openAITaskTestDB(t)
+
+	project, err := CreateAIProject(NewAIProject{Code: "P1", Name: "P1", Workdir: "/tmp/p1", Enabled: true})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+	if project.DefaultExecutorGroup != "default" {
+		t.Fatalf("default group = %q, want default", project.DefaultExecutorGroup)
+	}
+
+	group := "ops"
+	updated, err := UpdateAIProject(project.ID, AIProjectPatch{DefaultExecutorGroup: &group})
+	if err != nil {
+		t.Fatalf("update project: %v", err)
+	}
+	if updated.DefaultExecutorGroup != "ops" {
+		t.Fatalf("updated default group = %q, want ops", updated.DefaultExecutorGroup)
+	}
+
+	// A task created without an explicit group inherits the project default.
+	task, err := CreateAITask(NewAITask{
+		ProjectID: project.ID, Title: "t", Content: "c", Priority: 100,
+		TokenHash: "h1", TokenEnc: "e1", TokenPrefix: "att_1", TokenRotated: 1,
+	})
+	if err != nil {
+		t.Fatalf("create task: %v", err)
+	}
+	if task.ExecutorGroup != "ops" {
+		t.Fatalf("task group = %q, want inherited ops", task.ExecutorGroup)
+	}
+	explicit, err := CreateAITask(NewAITask{
+		ProjectID: project.ID, Title: "t2", Content: "c2", Priority: 100, ExecutorGroup: "custom",
+		TokenHash: "h2", TokenEnc: "e2", TokenPrefix: "att_2", TokenRotated: 1,
+	})
+	if err != nil {
+		t.Fatalf("create explicit task: %v", err)
+	}
+	if explicit.ExecutorGroup != "custom" {
+		t.Fatalf("explicit task group = %q, want custom", explicit.ExecutorGroup)
+	}
+}
+
 func TestValidateAITaskTransition(t *testing.T) {
 	cases := []struct {
 		from, to int

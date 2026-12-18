@@ -193,6 +193,7 @@ CREATE TABLE IF NOT EXISTS ai_projects (
   code TEXT NOT NULL UNIQUE,
   name TEXT NOT NULL,
   workdir TEXT NOT NULL,
+  default_executor_group TEXT NOT NULL DEFAULT 'default',
   description TEXT,
   prompt_template TEXT,
   verify_prompt_template TEXT,
@@ -417,6 +418,10 @@ func Migrate(db *sql.DB) error {
 		}
 		// Added with account roles; pre-existing accounts were full admins.
 		if err := ensureColumn(tx, "admin_users", "role", "TEXT NOT NULL DEFAULT 'admin'"); err != nil {
+			return err
+		}
+		// Per-project default executor group used when creating tasks.
+		if err := ensureColumn(tx, "ai_projects", "default_executor_group", "TEXT NOT NULL DEFAULT 'default'"); err != nil {
 			return err
 		}
 		// AI executor fields added on top of the original AI task platform.

@@ -37,14 +37,19 @@ func (h *AITaskAPI) Register(mux *http.ServeMux) {
 }
 
 type aiTaskProjectDTO struct {
-	ID      int64  `json:"id"`
-	Code    string `json:"code"`
-	Name    string `json:"name"`
-	Workdir string `json:"workdir"`
+	ID                   int64  `json:"id"`
+	Code                 string `json:"code"`
+	Name                 string `json:"name"`
+	Workdir              string `json:"workdir"`
+	DefaultExecutorGroup string `json:"default_executor_group"`
 }
 
 func toAITaskProjectDTO(project db.AIProjectRow) aiTaskProjectDTO {
-	return aiTaskProjectDTO{ID: project.ID, Code: project.Code, Name: project.Name, Workdir: project.Workdir}
+	group := project.DefaultExecutorGroup
+	if group == "" {
+		group = "default"
+	}
+	return aiTaskProjectDTO{ID: project.ID, Code: project.Code, Name: project.Name, Workdir: project.Workdir, DefaultExecutorGroup: group}
 }
 
 func (h *AITaskAPI) task(w http.ResponseWriter, r *http.Request) {

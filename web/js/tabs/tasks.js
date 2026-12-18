@@ -106,11 +106,26 @@ function fillTaskProjectSelect(selected = "", includeDisabled = false) {
   }
 }
 
+/** Default executor group configured on a project, falling back to "default". */
+function projectDefaultGroup(projectId) {
+  const project = state.projects.find((item) => String(item.id) === String(projectId));
+  return project?.default_executor_group || "default";
+}
+
+/** On create, changing the project brings its default group into the form. */
+function syncTaskGroupFromProject() {
+  const form = el("aiTaskForm");
+  if (form.dataset.mode === "edit") return;
+  form.elements.executorGroup.value = projectDefaultGroup(form.elements.projectId.value);
+  form.elements.executorId.value = "";
+}
+
 function projectPayload(form) {
   return {
     code: form.elements.code.value.trim(),
     name: form.elements.name.value.trim(),
     workdir: form.elements.workdir.value.trim(),
+    defaultExecutorGroup: form.elements.defaultExecutorGroup.value.trim() || "default",
     description: form.elements.description.value.trim(),
     promptTemplate: form.elements.promptTemplate.value,
     verifyPromptTemplate: form.elements.verifyPromptTemplate.value,
@@ -131,6 +146,7 @@ export async function loadTasks() {
         project.code,
         project.name,
         project.workdir,
+        project.default_executor_group || "default",
         badge(project.enabled ? "ON" : "OFF", project.enabled ? "on" : "off"),
         String(project.task_count),
         fmtTime(project.updated_at),
@@ -175,12 +191,14 @@ function openProjectDialog(mode, project) {
   form.reset();
   form.dataset.id = project ? String(project.id) : "";
   form.elements.enabled.checked = true;
+  form.elements.defaultExecutorGroup.value = "default";
   el("aiProjectDialogTitle").textContent = mode === "edit" && project ? `Edit project ${project.code}` : "New AI project";
   el("aiProjectSubmit").querySelector(".btn-label").textContent = mode === "edit" ? "Save" : "Create";
   if (mode === "edit" && project) {
     form.elements.code.value = project.code;
     form.elements.name.value = project.name;
     form.elements.workdir.value = project.workdir;
+    form.elements.defaultExecutorGroup.value = project.default_executor_group || "default";
     form.elements.description.value = project.description || "";
     form.elements.promptTemplate.value = project.prompt_template || "";
     form.elements.verifyPromptTemplate.value = project.verify_prompt_template || "";
@@ -215,7 +233,7 @@ function updateDrawerHeader() {
   const project = state.currentProject;
   el("aiTaskDrawerTitle").textContent = project ? `${project.code} - ${project.name}` : "Project tasks";
   el("aiTaskDrawerMeta").textContent = project
-    ? `${project.workdir} · ${project.task_count} tasks · ${project.enabled ? "enabled" : "disabled"}`
+    ? `${project.workdir} · ${project.task_count} tasks · group ${project.default_executor_group || "default"} · ${project.enabled ? "enabled" : "disabled"}`
     : "";
   el("aiTaskDrawerCreate").disabled = !project || !project.enabled;
 }
@@ -350,7 +368,8 @@ function openTaskDialog(mode, task) {
   fillTaskProjectSelect(preferred, mode === "edit");
   fillTaskExecutorSelect(task?.executor_id ?? "");
   form.elements.projectId.disabled = mode === "edit";
-  form.elements.executorGroup.value = task?.executor_group || "default";
+  form.elements.executorGroup.value =
+    mode === "edit" && task ? task.executor_group || "default" : projectDefaultGroup(form.elements.projectId.value);
   if (mode === "edit" && task) {
     form.elements.title.value = task.title;
     form.elements.content.value = task.content;
@@ -745,6 +764,7 @@ export function initTasks() {
 
   el("aiTaskDialogCancel").onclick = () => closeDialog("aiTaskDialog");
   el("aiTaskForm").onsubmit = submitTask;
+  el("aiTaskProjectSelect").onchange = syncTaskGroupFromProject;
 
   el("aiTaskDetailClose").onclick = () => {
     closeDialog("aiTaskDetailDialog");

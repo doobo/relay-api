@@ -39,6 +39,7 @@ type AIProjectRow struct {
 	Code                 string
 	Name                 string
 	Workdir              string
+	DefaultExecutorGroup string
 	Description          *string
 	PromptTemplate       *string
 	VerifyPromptTemplate *string
@@ -48,7 +49,7 @@ type AIProjectRow struct {
 	TaskCount            int64
 }
 
-const aiProjectColumns = `p.id, p.code, p.name, p.workdir, p.description,
+const aiProjectColumns = `p.id, p.code, p.name, p.workdir, p.default_executor_group, p.description,
 	p.prompt_template, p.verify_prompt_template, p.enabled, p.created_at, p.updated_at,
 	(SELECT COUNT(*) FROM ai_tasks t WHERE t.project_id = p.id)`
 
@@ -61,13 +62,16 @@ func scanAIProject(row interface{ Scan(...any) error }) (*AIProjectRow, error) {
 		enabled int
 	)
 	if err := row.Scan(
-		&project.ID, &project.Code, &project.Name, &project.Workdir, &desc,
+		&project.ID, &project.Code, &project.Name, &project.Workdir, &project.DefaultExecutorGroup, &desc,
 		&prompt, &verify, &enabled, &project.CreatedAt, &project.UpdatedAt, &project.TaskCount,
 	); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, err
+	}
+	if project.DefaultExecutorGroup == "" {
+		project.DefaultExecutorGroup = "default"
 	}
 	if desc.Valid {
 		project.Description = &desc.String
@@ -87,6 +91,7 @@ type NewAIProject struct {
 	Code                 string
 	Name                 string
 	Workdir              string
+	DefaultExecutorGroup string
 	Description          *string
 	PromptTemplate       *string
 	VerifyPromptTemplate *string
@@ -99,6 +104,7 @@ type AIProjectPatch struct {
 	Code                 *string
 	Name                 *string
 	Workdir              *string
+	DefaultExecutorGroup *string
 	Description          *string
 	DescriptionSet       bool
 	PromptTemplate       *string
@@ -110,12 +116,15 @@ type AIProjectPatch struct {
 
 // CreateAIProject inserts a project and returns the stored row.
 func CreateAIProject(input NewAIProject) (*AIProjectRow, error) {
+	if strings.TrimSpace(input.DefaultExecutorGroup) == "" {
+		input.DefaultExecutorGroup = "default"
+	}
 	now := time.Now().UnixMilli()
 	result, err := Get().Exec(
 		`INSERT INTO ai_projects
-		 (code, name, workdir, description, prompt_template, verify_prompt_template, enabled, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		input.Code, input.Name, input.Workdir, nullString(input.Description),
+		 (code, name, workdir, default_executor_group, description, prompt_template, verify_prompt_template, enabled, created_at, updated_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		input.Code, input.Name, input.Workdir, input.DefaultExecutorGroup, nullString(input.Description),
 		nullString(input.PromptTemplate), nullString(input.VerifyPromptTemplate), boolToInt(input.Enabled), now, now,
 	)
 	if err != nil {
@@ -169,6 +178,13 @@ func UpdateAIProject(id int64, patch AIProjectPatch) (*AIProjectRow, error) {
 	if patch.Workdir != nil {
 		project.Workdir = *patch.Workdir
 	}
+	if patch.DefaultExecutorGroup != nil {
+		group := strings.TrimSpace(*patch.DefaultExecutorGroup)
+		if group == "" {
+			group = "default"
+		}
+		project.DefaultExecutorGroup = group
+	}
 	if patch.DescriptionSet {
 		project.Description = patch.Description
 	}
@@ -183,10 +199,10 @@ func UpdateAIProject(id int64, patch AIProjectPatch) (*AIProjectRow, error) {
 	}
 	now := time.Now().UnixMilli()
 	if _, err := Get().Exec(
-		`UPDATE ai_projects SET code = ?, name = ?, workdir = ?, description = ?,
+		`UPDATE ai_projects SET code = ?, name = ?, workdir = ?, default_executor_group = ?, description = ?,
 		 prompt_template = ?, verify_prompt_template = ?, enabled = ?, updated_at = ?
 		 WHERE id = ?`,
-		project.Code, project.Name, project.Workdir, nullString(project.Description),
+		project.Code, project.Name, project.Workdir, project.DefaultExecutorGroup, nullString(project.Description),
 		nullString(project.PromptTemplate), nullString(project.VerifyPromptTemplate),
 		boolToInt(project.Enabled), now, id,
 	); err != nil {
@@ -415,6 +431,9 @@ func CreateAITask(input NewAITask) (*AITaskRow, error) {
 	now := time.Now().UnixMilli()
 	if input.ExecutorGroup == "" {
 		input.ExecutorGroup = "default"
+		if project, err := GetAIProject(input.ProjectID); err == nil && project != nil && project.DefaultExecutorGroup != "" {
+			input.ExecutorGroup = project.DefaultExecutorGroup
+		}
 	}
 	result, err := Get().Exec(
 		`INSERT INTO ai_tasks

@@ -498,7 +498,7 @@
         </div>
         <div class="table-wrap">
           <table id="aiProjectsTable" data-mobile="cards">
-            <thead><tr><th>ID</th><th>Code</th><th>Name</th><th>Directory</th><th>Enabled</th><th>Tasks</th><th>Updated</th><th>Action</th></tr></thead>
+            <thead><tr><th>ID</th><th>Code</th><th>Name</th><th>Directory</th><th>Default group</th><th>Enabled</th><th>Tasks</th><th>Updated</th><th>Action</th></tr></thead>
             <tbody></tbody>
           </table>
         </div>
@@ -1138,6 +1138,8 @@
             <label class="field"><span>Name</span><input name="name" placeholder="AI development" required></label>
           </div>
           <label class="field"><span>Directory</span><input name="workdir" placeholder="/srv/projects/ai-dev" required></label>
+          <label class="field"><span>Default executor group</span><input name="defaultExecutorGroup" value="default" maxlength="32" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,31}" placeholder="default"></label>
+          <p class="hint">New tasks in this project start with this executor group; it can be changed on the task form.</p>
           <label class="field"><span>Description</span><textarea name="description" rows="2" placeholder="optional"></textarea></label>
           <label class="field"><span>Execution prompt template (optional)</span><textarea name="promptTemplate" rows="6" spellcheck="false" placeholder="Leave blank for the built-in template"></textarea></label>
           <label class="field"><span>Verification prompt template (optional)</span><textarea name="verifyPromptTemplate" rows="5" spellcheck="false" placeholder="Leave blank for the built-in template"></textarea></label>
