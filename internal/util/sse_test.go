@@ -46,3 +46,27 @@ func TestFilteredSSEParser(t *testing.T) {
 		t.Fatalf("events = %+v", events)
 	}
 }
+
+func TestSSEParserBytes(t *testing.T) {
+	var events []SSEEventBytes
+	parser := NewFilteredSSEParserBytes(func(event SSEEventBytes) {
+		// Copy the view: the slice is only valid during the callback.
+		events = append(events, SSEEventBytes{Event: event.Event, Data: append([]byte(nil), event.Data...)})
+	}, func(raw []byte) bool {
+		return bytes.Contains(raw, []byte("keep"))
+	})
+	parser.PushBytes([]byte("data: drop\n\n" +
+		"event: keep\r\ndata: one\r\n\r\n" +
+		"data: keep-two\ndata: keep-three\n\n"))
+	parser.Flush()
+
+	if len(events) != 2 {
+		t.Fatalf("events = %+v, want 2", events)
+	}
+	if events[0].Event != "keep" || string(events[0].Data) != "one" {
+		t.Fatalf("first event = %+v", events[0])
+	}
+	if string(events[1].Data) != "keep-two\nkeep-three" {
+		t.Fatalf("multi-line data = %q", events[1].Data)
+	}
+}

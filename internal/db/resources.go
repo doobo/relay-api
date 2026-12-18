@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"relay-api/internal/util"
@@ -408,6 +409,10 @@ type APIKeyRow struct {
 	allowedModels []string
 	allowedAPIs   []string
 	allowedParsed bool
+	// lastUsed is the cache entry's per-key last_used_at throttle clock. It is
+	// attached to cached rows so the hot auth path avoids the sync.Map lookup
+	// per request; nil on directly constructed/uncached rows.
+	lastUsed *atomic.Int64
 }
 
 // AllowedModelList returns the key's model whitelist, parsed once when the row

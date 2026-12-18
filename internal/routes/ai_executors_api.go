@@ -259,14 +259,28 @@ func (h *AIExecutorAPI) claim(w http.ResponseWriter, r *http.Request) {
 	if wait <= 0 || wait > time.Duration(h.cfg.AIExecutorClaimWaitSec)*time.Second {
 		wait = 0
 	}
+	// Poll-mode claims have no wait: skip the hub subscriber channel and both
+	// timers, which would otherwise be allocated and torn down on every empty
+	// poll (the common idle case).
+	if wait == 0 {
+		claimed, response, err := h.claimOnce(auth.Executor, r)
+		if err != nil {
+			writeExecutorAPIError(w, err)
+			return
+		}
+		if claimed {
+			httperr.WriteJSON(w, http.StatusOK, response)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
+
 	ch, cancel := h.hub.Subscribe(auth.Executor.ID)
 	defer cancel()
-	var deadlineC <-chan time.Time
-	if wait > 0 {
-		deadlineTimer := time.NewTimer(wait)
-		defer deadlineTimer.Stop()
-		deadlineC = deadlineTimer.C
-	}
+	deadlineTimer := time.NewTimer(wait)
+	defer deadlineTimer.Stop()
+	deadlineC := deadlineTimer.C
 	// Hub notifications wake the executor as soon as a task becomes claimable;
 	// the fallback timer is only a safety net for a missed notification and is
 	// deliberately long so idle long-polls do not keep hitting SQLite.
@@ -280,10 +294,6 @@ func (h *AIExecutorAPI) claim(w http.ResponseWriter, r *http.Request) {
 		}
 		if claimed {
 			httperr.WriteJSON(w, http.StatusOK, response)
-			return
-		}
-		if wait == 0 {
-			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		select {

@@ -16,9 +16,10 @@ import (
 
 const apiAuthKey contextKey = 3
 
-// APIAuth is the authenticated client API key for a request.
+// APIAuth is the authenticated client API key for a request. Key points at the
+// immutable cached row rather than copying the whole struct into the context.
 type APIAuth struct {
-	Key db.APIKeyRow
+	Key *db.APIKeyRow
 }
 
 // APIAuthFrom returns the API-key auth context, or nil on unauthenticated
@@ -44,7 +45,7 @@ func APIKeyAuth(limiter *RateLimiter) func(http.Handler) http.Handler {
 				return
 			}
 
-			keyRow, err := db.GetAPIKeyByHash(util.SHA256Hex(fullKey))
+			keyRow, err := db.GetAPIKeyByTokenHash(util.SHA256Sum(fullKey))
 			if err != nil {
 				httperr.Write(w, http.StatusInternalServerError, "Internal server error", "internal_error", "internal_error")
 				return
@@ -103,8 +104,8 @@ func APIKeyAuth(limiter *RateLimiter) func(http.Handler) http.Handler {
 				return
 			}
 
-			db.MarkAPIKeyUsed(keyRow.ID)
-			ctx := context.WithValue(r.Context(), apiAuthKey, &APIAuth{Key: *keyRow})
+			keyRow.MarkUsed()
+			ctx := context.WithValue(r.Context(), apiAuthKey, &APIAuth{Key: keyRow})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}

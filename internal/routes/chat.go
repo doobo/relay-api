@@ -350,7 +350,7 @@ func (g *Gateway) writeStream(w http.ResponseWriter, r *http.Request, upstream *
 
 	promptTokens, completionTokens := 0, 0
 	var turn chatTurnCapture
-	parser := util.NewFilteredSSEParser(func(event util.SSEEvent) {
+	parser := util.NewFilteredSSEParserBytes(func(event util.SSEEventBytes) {
 		var parsed struct {
 			Usage *struct {
 				PromptTokens     int `json:"prompt_tokens"`
@@ -367,7 +367,7 @@ func (g *Gateway) writeStream(w http.ResponseWriter, r *http.Request, upstream *
 				} `json:"delta"`
 			} `json:"choices"`
 		}
-		if err := json.Unmarshal([]byte(event.Data), &parsed); err != nil {
+		if err := json.Unmarshal(event.Data, &parsed); err != nil {
 			return
 		}
 		if parsed.Usage != nil {
@@ -481,38 +481,35 @@ func (g *Gateway) recordAI(requestID string, apiKeyID int64, model, providerName
 		promptTokens = usage.PromptTokens
 		completionTokens = usage.CompletionTokens
 	}
-	keyID := apiKeyID
-	modelCopy := model
-	var providerPtr *string
+	flags := db.UsageFlagAPIKeyID | db.UsageFlagModel | db.UsageFlagLatencyMs | db.UsageFlagStatus
 	if providerName != "" {
-		providerCopy := providerName
-		providerPtr = &providerCopy
+		flags |= db.UsageFlagProvider
 	}
-	var headerSnapshots func() (*string, *string)
-	if g.cfg.UsageHeaderSnapshots {
-		headerSnapshots = func() (*string, *string) {
-			return snapshotHTTPHeaders(requestHeaders), snapshotHeaderMap(upstreamHeaders)
-		}
-	}
-	var clientIPPtr *string
 	if clientIP != "" {
-		ip := clientIP
-		clientIPPtr = &ip
+		flags |= db.UsageFlagClientIP
+	}
+	var snapshotRequestHeaders http.Header
+	var snapshotUpstreamHeaders map[string]string
+	if g.cfg.UsageHeaderSnapshots {
+		snapshotRequestHeaders = requestHeaders
+		snapshotUpstreamHeaders = upstreamHeaders
 	}
 	db.RecordUsageAsync(db.UsageRecord{
-		RequestID:       requestID,
-		APIKeyID:        &keyID,
-		Kind:            "ai",
-		Model:           &modelCopy,
-		Provider:        providerPtr,
-		ClientIP:        clientIPPtr,
-		InputTokens:     promptTokens,
-		OutputTokens:    completionTokens,
-		LatencyMs:       &latency,
-		Status:          &status,
-		Stream:          stream,
-		Error:           errMsg,
-		HeaderSnapshots: headerSnapshots,
+		RequestID:               requestID,
+		Kind:                    "ai",
+		ValueFlags:              flags,
+		APIKeyIDValue:           apiKeyID,
+		ModelValue:              model,
+		ProviderValue:           providerName,
+		ClientIPValue:           clientIP,
+		LatencyMsValue:          latency,
+		StatusValue:             status,
+		InputTokens:             promptTokens,
+		OutputTokens:            completionTokens,
+		Stream:                  stream,
+		Error:                   errMsg,
+		SnapshotRequestHeaders:  snapshotRequestHeaders,
+		SnapshotUpstreamHeaders: snapshotUpstreamHeaders,
 	})
 }
 

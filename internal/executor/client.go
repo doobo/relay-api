@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -179,9 +180,11 @@ type ClaimedTask struct {
 
 func (c *Client) Claim(ctx context.Context, wait time.Duration) (*ClaimedTask, error) {
 	var task ClaimedTask
-	body := map[string]int{"waitSeconds": int(wait.Seconds())}
-	req, _ := json.Marshal(body)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/ai/executors/claim", bytes.NewReader(req))
+	var bodyBuffer [32]byte
+	payload := append(bodyBuffer[:0], `{"waitSeconds":`...)
+	payload = strconv.AppendInt(payload, int64(wait/time.Second), 10)
+	payload = append(payload, '}')
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/api/ai/executors/claim", bytes.NewReader(payload))
 	if err != nil {
 		return nil, err
 	}

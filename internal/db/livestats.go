@@ -101,7 +101,24 @@ func (s *liveStatsState) note(record UsageRecord, now time.Time) {
 		return
 	}
 	s.rollLocked(now)
+	s.noteLocked(record)
+}
 
+// noteBatch is note for one usage batch, taking the live-stats lock once
+// instead of once per persisted row.
+func (s *liveStatsState) noteBatch(records []UsageRecord, now time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.loaded {
+		return
+	}
+	s.rollLocked(now)
+	for index := range records {
+		s.noteLocked(records[index])
+	}
+}
+
+func (s *liveStatsState) noteLocked(record UsageRecord) {
 	total := usageTotal(record)
 	status, hasStatus := usageStatus(record)
 	failed := !hasStatus || status >= 400
@@ -119,20 +136,20 @@ func (s *liveStatsState) note(record UsageRecord, now time.Time) {
 	if record.Kind != "ai" {
 		return
 	}
-	if record.Model != nil {
-		stat := s.models[*record.Model]
+	if model, ok := usageModel(record); ok {
+		stat := s.models[model]
 		if stat == nil {
-			stat = &ModelStat{Model: *record.Model}
-			s.models[*record.Model] = stat
+			stat = &ModelStat{Model: model}
+			s.models[model] = stat
 		}
 		stat.Requests++
 		stat.Tokens += total
 	}
-	if record.Provider != nil {
-		stat := s.providers[*record.Provider]
+	if provider, ok := usageProvider(record); ok {
+		stat := s.providers[provider]
 		if stat == nil {
-			stat = &ProviderStat{Provider: *record.Provider}
-			s.providers[*record.Provider] = stat
+			stat = &ProviderStat{Provider: provider}
+			s.providers[provider] = stat
 		}
 		stat.Requests++
 		if failed {

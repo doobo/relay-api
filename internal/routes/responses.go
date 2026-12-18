@@ -23,10 +23,14 @@ import (
 )
 
 var (
-	responsesDoneMarker      = []byte("[DONE]")
-	responsesCompletedMarker = []byte("response.completed")
-	responsesFailedMarker    = []byte("response.failed")
-	responsesUsageMarker     = []byte(`"usage"`)
+	responsesDoneMarker       = []byte("[DONE]")
+	responsesCompletedMarker  = []byte("response.completed")
+	responsesFailedMarker     = []byte("response.failed")
+	responsesUsageMarker      = []byte(`"usage"`)
+	responsesCompletedTypeOne = []byte(`"type":"response.completed"`)
+	responsesCompletedTypeTwo = []byte(`"type": "response.completed"`)
+	responsesFailedTypeOne    = []byte(`"type":"response.failed"`)
+	responsesFailedTypeTwo    = []byte(`"type": "response.failed"`)
 )
 
 // responses implements POST /v1/responses, the OpenAI Responses API surface
@@ -838,10 +842,10 @@ func (g *Gateway) writeResponsesStream(
 	}
 
 	var doneFlag atomic.Bool
-	parser := util.NewSSEParser(func(event util.SSEEvent) {
-		data := strings.TrimSpace(event.Data)
-		if data == "" || data == "[DONE]" {
-			if data == "[DONE]" {
+	parser := util.NewSSEParserBytes(func(event util.SSEEventBytes) {
+		data := bytes.TrimSpace(event.Data)
+		if len(data) == 0 || bytes.Equal(data, responsesDoneMarker) {
+			if bytes.Equal(data, responsesDoneMarker) {
 				doneFlag.Store(true)
 			}
 			return
@@ -868,7 +872,7 @@ func (g *Gateway) writeResponsesStream(
 				TotalTokens      int `json:"total_tokens"`
 			} `json:"usage"`
 		}
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		if err := json.Unmarshal(data, &chunk); err != nil {
 			return
 		}
 		if chunk.Usage != nil {
@@ -1144,23 +1148,23 @@ func (g *Gateway) writeResponsesPassthrough(w http.ResponseWriter, r *http.Reque
 	flusher, _ := w.(http.Flusher)
 	streamDone := false
 	streamFailed := false
-	parser := util.NewFilteredSSEParser(func(event util.SSEEvent) {
-		if event.Data == "[DONE]" {
+	parser := util.NewFilteredSSEParserBytes(func(event util.SSEEventBytes) {
+		if bytes.Equal(event.Data, responsesDoneMarker) {
 			streamDone = true
 			return
 		}
 		// A Responses stream terminates with one of these events. Stop reading
 		// even if the upstream keeps the SSE connection open.
-		if strings.Contains(event.Data, `"type":"response.completed"`) ||
-			strings.Contains(event.Data, `"type": "response.completed"`) {
+		if bytes.Contains(event.Data, responsesCompletedTypeOne) ||
+			bytes.Contains(event.Data, responsesCompletedTypeTwo) {
 			streamDone = true
 		}
-		if strings.Contains(event.Data, `"type":"response.failed"`) ||
-			strings.Contains(event.Data, `"type": "response.failed"`) {
+		if bytes.Contains(event.Data, responsesFailedTypeOne) ||
+			bytes.Contains(event.Data, responsesFailedTypeTwo) {
 			streamDone = true
 			streamFailed = true
 		}
-		if !strings.Contains(event.Data, `"usage"`) {
+		if !bytes.Contains(event.Data, responsesUsageMarker) {
 			return
 		}
 		var payload struct {
@@ -1169,7 +1173,7 @@ func (g *Gateway) writeResponsesPassthrough(w http.ResponseWriter, r *http.Reque
 				Usage *responsesUsagePayload `json:"usage"`
 			} `json:"response"`
 		}
-		if json.Unmarshal([]byte(event.Data), &payload) != nil {
+		if json.Unmarshal(event.Data, &payload) != nil {
 			return
 		}
 		usage := payload.Usage

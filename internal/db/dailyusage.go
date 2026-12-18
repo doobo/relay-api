@@ -63,15 +63,21 @@ func upsertDailyUsage(tx *sql.Tx, records []UsageRecord, createdAt int64) error 
 		tokens   int
 	}
 	day := dayKey(time.UnixMilli(createdAt))
-	deltas := make(map[int64]*delta)
+	var deltas map[int64]*delta
 	for _, record := range records {
-		if record.APIKeyID == nil {
+		keyID, ok := usageAPIKeyID(record)
+		if !ok {
 			continue
 		}
-		entry := deltas[*record.APIKeyID]
+		if deltas == nil {
+			// /free-only batches carry no API key: do not allocate the rollup
+			// map for them.
+			deltas = make(map[int64]*delta)
+		}
+		entry := deltas[keyID]
 		if entry == nil {
 			entry = &delta{}
-			deltas[*record.APIKeyID] = entry
+			deltas[keyID] = entry
 		}
 		entry.requests++
 		entry.tokens += usageTotal(record)

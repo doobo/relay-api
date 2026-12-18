@@ -279,7 +279,7 @@ type anthropicUsageTap struct {
 
 func newAnthropicUsageTap(src io.Reader) *anthropicUsageTap {
 	tap := &anthropicUsageTap{src: src}
-	tap.parser = util.NewFilteredSSEParser(tap.onEvent, func(raw []byte) bool {
+	tap.parser = util.NewFilteredSSEParserBytes(tap.onEvent, func(raw []byte) bool {
 		return bytes.Contains(raw, anthropicMessageStartMarker) || bytes.Contains(raw, anthropicMessageDeltaMarker)
 	})
 	return tap
@@ -299,7 +299,7 @@ func (t *anthropicUsageTap) finish() anthropicUsage {
 	return t.tally
 }
 
-func (t *anthropicUsageTap) onEvent(event util.SSEEvent) {
+func (t *anthropicUsageTap) onEvent(event util.SSEEventBytes) {
 	var parsed struct {
 		Type    string `json:"type"`
 		Message *struct {
@@ -307,7 +307,7 @@ func (t *anthropicUsageTap) onEvent(event util.SSEEvent) {
 		} `json:"message"`
 		Usage *anthropicUsage `json:"usage"`
 	}
-	if err := json.Unmarshal([]byte(event.Data), &parsed); err != nil {
+	if err := json.Unmarshal(event.Data, &parsed); err != nil {
 		return
 	}
 	switch {

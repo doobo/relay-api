@@ -150,10 +150,15 @@ async function loadEnrollment(show = false) {
   if (show) openDialog("aiEnrollmentDialog");
 }
 
+export async function fetchExecutors() {
+  const data = await api("/admin/ai-executors");
+  state.executors = data.data;
+  return state.executors;
+}
+
 export async function loadExecutors() {
   try {
-    const data = await api("/admin/ai-executors");
-    state.executors = data.data;
+    state.executors = await fetchExecutors();
     fillTable(
       "aiExecutorsTable",
       state.executors.map((executor) => [

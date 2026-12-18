@@ -3,10 +3,14 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"log/slog"
+	"net/http"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"relay-api/internal/util"
 )
 
 // UsageFlags selects the value-form fields below over the pointer fields.
@@ -20,6 +24,9 @@ const (
 	UsageFlagClientIP
 	UsageFlagLatencyMs
 	UsageFlagStatus
+	UsageFlagAPIKeyID
+	UsageFlagModel
+	UsageFlagProvider
 )
 
 // UsageRecord is one usage_logs row to insert. Nil pointers become NULL.
@@ -43,7 +50,10 @@ type UsageRecord struct {
 	// Value-form fields selected by ValueFlags. Leave ValueFlags zero to keep
 	// the pointer fields authoritative (the existing callers' contract).
 	ValueFlags       UsageFlags
+	APIKeyIDValue    int64
 	APIConfigIDValue int64
+	ModelValue       string
+	ProviderValue    string
 	TargetURLValue   string
 	ClientIPValue    string
 	LatencyMsValue   int64
@@ -53,6 +63,11 @@ type UsageRecord struct {
 	// instead so sorting and encoding happen in the batch writer.
 	RequestHeaders  *string
 	UpstreamHeaders *string
+	// SnapshotRequestHeaders/SnapshotUpstreamHeaders are raw header sources
+	// encoded by the batch writer. They avoid selecting HeaderSnapshots per
+	// request while keeping the JSON work off the request path.
+	SnapshotRequestHeaders  http.Header
+	SnapshotUpstreamHeaders map[string]string
 	// HeaderSnapshots lazily builds the two JSON snapshots. The usage writer
 	// invokes it off the request path, and a dropped queue entry skips the
 	// encoding entirely.
@@ -79,6 +94,36 @@ func usageLatency(record UsageRecord) (int64, bool) {
 	return *record.LatencyMs, true
 }
 
+func usageAPIKeyID(record UsageRecord) (int64, bool) {
+	if record.ValueFlags&UsageFlagAPIKeyID != 0 {
+		return record.APIKeyIDValue, true
+	}
+	if record.APIKeyID == nil {
+		return 0, false
+	}
+	return *record.APIKeyID, true
+}
+
+func usageModel(record UsageRecord) (string, bool) {
+	if record.ValueFlags&UsageFlagModel != 0 {
+		return record.ModelValue, true
+	}
+	if record.Model == nil {
+		return "", false
+	}
+	return *record.Model, true
+}
+
+func usageProvider(record UsageRecord) (string, bool) {
+	if record.ValueFlags&UsageFlagProvider != 0 {
+		return record.ProviderValue, true
+	}
+	if record.Provider == nil {
+		return "", false
+	}
+	return *record.Provider, true
+}
+
 // usageInsertSQL appends one usage_logs row. The synchronous and asynchronous
 // paths share it so both write an identical shape.
 const usageInsertSQL = `INSERT INTO usage_logs
@@ -87,13 +132,37 @@ const usageInsertSQL = `INSERT INTO usage_logs
 	 request_headers, upstream_headers, created_at)
  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 
+// usageInsertCols is the number of placeholders in usageInsertSQL.
+const usageInsertCols = 19
+
 // usageInsertArgs renders a record into the placeholder arguments, stamping it
 // with the batch's createdAt so the log row and its daily rollup agree.
 func usageInsertArgs(record UsageRecord, createdAt int64) []any {
+	return appendUsageInsertArgs(make([]any, 0, usageInsertCols), record, createdAt)
+}
+
+// appendUsageInsertArgs appends the placeholder values into a reusable slice so
+// the batch writer allocates one args buffer instead of one per record.
+func appendUsageInsertArgs(dst []any, record UsageRecord, createdAt int64) []any {
 	total := usageTotal(record)
 	requestHeaders, upstreamHeaders := record.RequestHeaders, record.UpstreamHeaders
 	if record.HeaderSnapshots != nil {
 		requestHeaders, upstreamHeaders = record.HeaderSnapshots()
+	} else if record.SnapshotRequestHeaders != nil || record.SnapshotUpstreamHeaders != nil {
+		requestHeaders = util.SnapshotHTTPHeaders(record.SnapshotRequestHeaders)
+		upstreamHeaders = util.SnapshotHeaderMap(record.SnapshotUpstreamHeaders)
+	}
+	apiKeyID := nullInt(record.APIKeyID)
+	if record.ValueFlags&UsageFlagAPIKeyID != 0 {
+		apiKeyID = record.APIKeyIDValue
+	}
+	model := nullString(record.Model)
+	if record.ValueFlags&UsageFlagModel != 0 {
+		model = record.ModelValue
+	}
+	provider := nullString(record.Provider)
+	if record.ValueFlags&UsageFlagProvider != 0 {
+		provider = record.ProviderValue
 	}
 	apiConfigID := nullInt(record.APIConfigID)
 	if record.ValueFlags&UsageFlagAPIConfigID != 0 {
@@ -115,15 +184,15 @@ func usageInsertArgs(record UsageRecord, createdAt int64) []any {
 	if record.ValueFlags&UsageFlagStatus != 0 {
 		status = record.StatusValue
 	}
-	return []any{
-		record.RequestID, nullInt(record.APIKeyID), record.Kind,
-		nullString(record.Model), nullString(record.Provider), apiConfigID, targetURL,
+	return append(dst,
+		record.RequestID, apiKeyID, record.Kind,
+		model, provider, apiConfigID, targetURL,
 		clientIP,
 		record.InputTokens, record.OutputTokens, total,
 		latencyMs, status, boolToInt(record.Stream), nullString(record.Error),
 		nullString(requestHeaders), nullString(upstreamHeaders),
 		createdAt,
-	}
+	)
 }
 
 // RecordUsage appends a usage_logs row synchronously. It stays the primitive
@@ -156,11 +225,12 @@ func insertUsage(record UsageRecord) error {
 // writer, and it counts even a record that is later dropped: enforcement errs
 // on the side of the quota.
 func noteUsage(record UsageRecord) {
-	if record.APIKeyID == nil {
+	keyID, ok := usageAPIKeyID(record)
+	if !ok {
 		return
 	}
 	total := usageTotal(record)
-	addAPIKeyQuotaUsage(*record.APIKeyID, total)
+	addAPIKeyQuotaUsage(keyID, total)
 }
 
 // Async usage recording. /free tunnels are high-frequency (XHTTP packet mode
@@ -207,9 +277,10 @@ func DroppedUsage() uint64 { return droppedUsage.Load() }
 // usageMessage is one queue item: either a record to store, or a barrier whose
 // close signals that everything queued before it has been flushed.
 type usageMessage struct {
-	record   UsageRecord
-	markUsed *int64
-	barrier  chan struct{}
+	record      UsageRecord
+	markUsed    int64
+	hasMarkUsed bool
+	barrier     chan struct{}
 }
 
 type usageWriter struct {
@@ -308,12 +379,12 @@ func (w *usageWriter) run() {
 		batch = batch[:0]
 	}
 	handle := func(message usageMessage) {
-		if message.markUsed != nil {
+		if message.hasMarkUsed {
 			if _, err := Get().Exec(
 				`UPDATE api_keys SET last_used_at = ? WHERE id = ?`,
-				time.Now().UnixMilli(), *message.markUsed,
+				time.Now().UnixMilli(), message.markUsed,
 			); err != nil {
-				slog.Warn("mark api key used", "id", *message.markUsed, "error", err)
+				slog.Warn("mark api key used", "id", message.markUsed, "error", err)
 			}
 			return
 		}
@@ -356,20 +427,32 @@ func (w *usageWriter) run() {
 func insertUsageBatch(records []UsageRecord) {
 	now := time.Now()
 	createdAt := now.UnixMilli()
-	// Build arguments (including lazy header snapshots) before opening the
-	// transaction so JSON encoding never extends SQLite's write lock.
-	args := make([][]any, len(records))
+	// Resolve snapshots before opening the transaction so JSON encoding never
+	// extends SQLite's write lock. The writer owns records, so materialising
+	// them into the pointer fields is safe and lets the Exec loop reuse one
+	// args slice instead of allocating 19 values per record.
 	for index := range records {
-		args[index] = usageInsertArgs(records[index], createdAt)
+		record := &records[index]
+		if record.HeaderSnapshots != nil {
+			record.RequestHeaders, record.UpstreamHeaders = record.HeaderSnapshots()
+			record.HeaderSnapshots = nil
+		} else if record.SnapshotRequestHeaders != nil || record.SnapshotUpstreamHeaders != nil {
+			record.RequestHeaders = util.SnapshotHTTPHeaders(record.SnapshotRequestHeaders)
+			record.UpstreamHeaders = util.SnapshotHeaderMap(record.SnapshotUpstreamHeaders)
+			record.SnapshotRequestHeaders = nil
+			record.SnapshotUpstreamHeaders = nil
+		}
 	}
+	args := make([]any, 0, usageInsertCols)
 	err := Transaction(func(tx *sql.Tx) error {
 		stmt, err := tx.Prepare(usageInsertSQL)
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
-		for _, recordArgs := range args {
-			if _, err := stmt.Exec(recordArgs...); err != nil {
+		for index := range records {
+			args = appendUsageInsertArgs(args[:0], records[index], createdAt)
+			if _, err := stmt.Exec(args...); err != nil {
 				return err
 			}
 		}
@@ -379,9 +462,7 @@ func insertUsageBatch(records []UsageRecord) {
 		slog.Error("record usage batch", "count", len(records), "error", err)
 		return
 	}
-	for _, record := range records {
-		liveStats.note(record, now)
-	}
+	liveStats.noteBatch(records, now)
 }
 
 func nullStatus(value *int) any {
@@ -435,19 +516,60 @@ func startOfMonthMs(t time.Time) int64 {
 	return time.Date(year, month, 1, 0, 0, 0, 0, t.Location()).UnixMilli()
 }
 
-// GetAPIKeyByHash loads a key by its SHA-256 hash (nil when missing). Lookups
-// are served from an in-memory cache, refreshed on any api_keys write.
+// GetAPIKeyByHash loads a key by its stored SHA-256 hex hash (nil when missing)
+// and returns the cached immutable row. Lookups are served from memory and
+// refreshed on any api_keys write.
 func GetAPIKeyByHash(hash string) (*APIKeyRow, error) {
-	if key, ok := cachedAPIKey(hash); ok {
-		return &key, nil
+	if entry := cachedAPIKeyEntry(hash); entry != nil {
+		return &entry.row, nil
 	}
 	key, err := scanAPIKey(Read().QueryRow(`SELECT `+apiKeyColumns+` FROM api_keys WHERE key_hash = ?`, hash))
 	if err != nil || key == nil {
 		return key, err
 	}
-	storeAPIKey(hash, *key)
 	rememberQuotaTracking(*key)
-	return key, nil
+	entry := storeAPIKeyEntry(hash, *key)
+	return &entry.row, nil
+}
+
+// GetAPIKeyByTokenHash is the hot-path variant: the raw SHA-256 digest avoids
+// the hex encoding allocation on every authenticated request. The stored row
+// is queried by hex only on a cache miss.
+func GetAPIKeyByTokenHash(sum [32]byte) (*APIKeyRow, error) {
+	if entry := cachedAPIKeySumEntry(sum); entry != nil {
+		return &entry.row, nil
+	}
+
+	hash := hex.EncodeToString(sum[:])
+	if entry := cachedAPIKeyEntry(hash); entry != nil {
+		apiKeyCacheMu.Lock()
+		if existing := apiKeySumCache[sum]; existing != nil {
+			entry = existing
+		} else {
+			apiKeySumCache[sum] = entry
+		}
+		apiKeyCacheMu.Unlock()
+		return &entry.row, nil
+	}
+
+	key, err := scanAPIKey(Read().QueryRow(`SELECT `+apiKeyColumns+` FROM api_keys WHERE key_hash = ?`, hash))
+	if err != nil || key == nil {
+		return key, err
+	}
+	rememberQuotaTracking(*key)
+	entry := newAPIKeyCacheEntry(*key)
+	apiKeyCacheMu.Lock()
+	if existing := apiKeySumCache[sum]; existing != nil {
+		entry = existing
+	} else if existing := apiKeyCache[hash]; existing != nil {
+		entry = existing
+		apiKeySumCache[sum] = entry
+	} else {
+		apiKeyCache[hash] = entry
+		apiKeySumCache[sum] = entry
+	}
+	apiKeyCacheMu.Unlock()
+	return &entry.row, nil
 }
 
 // lastUsedInterval throttles last_used_at writes: it is informational, and one
@@ -458,6 +580,31 @@ const lastUsedInterval = time.Minute
 // per-key atomic keeps the per-request "did we already write this minute?"
 // check off a single global mutex.
 var lastUsedWrites sync.Map // map[int64]*atomic.Int64
+
+// MarkUsed is the cached-row hot path: it uses the entry's per-key throttle
+// clock instead of the global sync.Map, so authentication performs no map
+// lookup for last_used_at.
+func (k *APIKeyRow) MarkUsed() {
+	if k == nil {
+		return
+	}
+	if k.lastUsed == nil {
+		MarkAPIKeyUsed(k.ID)
+		return
+	}
+	now := time.Now().UnixMilli()
+	previous := k.lastUsed.Load()
+	if now-previous < lastUsedInterval.Milliseconds() {
+		return
+	}
+	if !k.lastUsed.CompareAndSwap(previous, now) {
+		return
+	}
+	if enqueueMarkUsed(k.ID) {
+		return
+	}
+	_, _ = Get().Exec(`UPDATE api_keys SET last_used_at = ? WHERE id = ?`, now, k.ID)
+}
 
 // MarkAPIKeyUsed records last_used_at, at most once per key per minute.
 func MarkAPIKeyUsed(id int64) {
@@ -491,7 +638,7 @@ func enqueueMarkUsed(id int64) bool {
 		return false
 	}
 	select {
-	case writer.queue <- usageMessage{markUsed: &id}:
+	case writer.queue <- usageMessage{markUsed: id, hasMarkUsed: true}:
 		return true
 	default:
 		return false

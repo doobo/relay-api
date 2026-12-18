@@ -17,7 +17,7 @@ import {
 } from "../core/dom.js";
 import { fmtTime } from "../core/format.js";
 import { clearNotice, notifyError, notifyInfo } from "../core/notice.js";
-import { loadExecutors } from "./executors.js";
+import { fetchExecutors } from "./executors.js";
 
 const STATUS = {
   0: { label: "init", className: "status-0" },
@@ -138,7 +138,12 @@ export async function loadTasks() {
   try {
     const data = await api("/admin/ai-projects");
     state.projects = data.data;
-    state.executors = await loadExecutors();
+    try {
+      state.executors = await fetchExecutors();
+    } catch {
+      // Keep the previously loaded executor list; the project table below is
+      // still useful and the Executors tab reports its own errors.
+    }
     fillTable(
       "aiProjectsTable",
       state.projects.map((project) => [

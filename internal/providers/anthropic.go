@@ -460,9 +460,9 @@ func (p *Anthropic) ChatStream(ctx context.Context, request Request) (*http.Resp
 			})
 		}
 
-		parser := util.NewSSEParser(func(event util.SSEEvent) {
+		parser := util.NewSSEParserBytes(func(event util.SSEEventBytes) {
 			var parsed map[string]any
-			if err := json.Unmarshal([]byte(event.Data), &parsed); err != nil {
+			if err := json.Unmarshal(event.Data, &parsed); err != nil {
 				return
 			}
 			switch parsed["type"] {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+
+	"relay-api/internal/util"
 )
 
 func openHotCacheTestDB(t *testing.T) {
@@ -141,6 +143,48 @@ func TestAIResourceGenerationMovesOnWrites(t *testing.T) {
 	}
 	if AIResourceGeneration() == before {
 		t.Fatal("model update did not bump the routing generation")
+	}
+}
+
+// TestAPIKeyTokenHashCache exercises the raw-digest hot path and its shared
+// invalidation with the hex-keyed lookup.
+func TestAPIKeyTokenHashCache(t *testing.T) {
+	openHotCacheTestDB(t)
+
+	const token = "sk-token-cache"
+	key, err := CreateAPIKey(NewAPIKey{
+		Name: "token", Prefix: "sk-tok", KeyHash: util.SHA256Hex(token), Scope: "both",
+	})
+	if err != nil {
+		t.Fatalf("create key: %v", err)
+	}
+	sum := util.SHA256Sum(token)
+	first, err := GetAPIKeyByTokenHash(sum)
+	if err != nil || first == nil || first.ID != key.ID {
+		t.Fatalf("first token lookup: key=%v err=%v", first, err)
+	}
+	first.MarkUsed()
+	if err := FlushUsage(context.Background()); err != nil {
+		t.Fatalf("flush usage: %v", err)
+	}
+	var lastUsed *int64
+	if err := Get().QueryRow(`SELECT last_used_at FROM api_keys WHERE id = ?`, key.ID).Scan(&lastUsed); err != nil || lastUsed == nil {
+		t.Fatalf("cached MarkUsed did not record last_used_at: %v, %v", lastUsed, err)
+	}
+
+	renamed := "renamed-token"
+	if _, err := UpdateAPIKey(key.ID, APIKeyPatch{Name: &renamed}); err != nil {
+		t.Fatalf("update key: %v", err)
+	}
+	updated, err := GetAPIKeyByTokenHash(sum)
+	if err != nil || updated == nil || updated.Name != renamed {
+		t.Fatalf("stale token-cache row: key=%v err=%v", updated, err)
+	}
+	if _, err := DeleteAPIKey(key.ID); err != nil {
+		t.Fatalf("delete key: %v", err)
+	}
+	if gone, err := GetAPIKeyByTokenHash(sum); err != nil || gone != nil {
+		t.Fatalf("deleted token still served: key=%v err=%v", gone, err)
 	}
 }
 

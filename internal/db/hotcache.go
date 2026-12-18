@@ -23,27 +23,57 @@ func invalidateAIResourceCache() { aiResourceGeneration.Add(1) }
 // change through the admin API, so the hashed-key lookup is cached by positive
 // result (an unknown key is never cached, keeping arbitrary bearer strings from
 // growing the map) and dropped on any api_keys write.
-var (
-	apiKeyCacheMu sync.RWMutex
-	apiKeyCache   = make(map[string]APIKeyRow)
-)
-
-func cachedAPIKey(hash string) (APIKeyRow, bool) {
-	apiKeyCacheMu.RLock()
-	key, ok := apiKeyCache[hash]
-	apiKeyCacheMu.RUnlock()
-	return key, ok
+//
+// The hot auth path keys the cache by the raw 32-byte SHA-256 digest, avoiding
+// a hex encode on every request. The hex-keyed map stays for callers/tests that
+// look up by the stored hash string; both point at the same immutable row.
+type apiKeyCacheEntry struct {
+	row      APIKeyRow
+	lastUsed atomic.Int64
 }
 
-func storeAPIKey(hash string, key APIKeyRow) {
+func newAPIKeyCacheEntry(key APIKeyRow) *apiKeyCacheEntry {
+	entry := &apiKeyCacheEntry{row: key}
+	entry.row.lastUsed = &entry.lastUsed
+	return entry
+}
+
+var (
+	apiKeyCacheMu  sync.RWMutex
+	apiKeyCache    = make(map[string]*apiKeyCacheEntry)
+	apiKeySumCache = make(map[[32]byte]*apiKeyCacheEntry)
+)
+
+func cachedAPIKeyEntry(hash string) *apiKeyCacheEntry {
+	apiKeyCacheMu.RLock()
+	entry := apiKeyCache[hash]
+	apiKeyCacheMu.RUnlock()
+	return entry
+}
+
+func cachedAPIKeySumEntry(sum [32]byte) *apiKeyCacheEntry {
+	apiKeyCacheMu.RLock()
+	entry := apiKeySumCache[sum]
+	apiKeyCacheMu.RUnlock()
+	return entry
+}
+
+func storeAPIKeyEntry(hash string, key APIKeyRow) *apiKeyCacheEntry {
+	entry := newAPIKeyCacheEntry(key)
 	apiKeyCacheMu.Lock()
-	apiKeyCache[hash] = key
+	if existing := apiKeyCache[hash]; existing != nil {
+		entry = existing
+	} else {
+		apiKeyCache[hash] = entry
+	}
 	apiKeyCacheMu.Unlock()
+	return entry
 }
 
 func invalidateAPIKeyCache() {
 	apiKeyCacheMu.Lock()
-	apiKeyCache = make(map[string]APIKeyRow)
+	apiKeyCache = make(map[string]*apiKeyCacheEntry)
+	apiKeySumCache = make(map[[32]byte]*apiKeyCacheEntry)
 	apiKeyCacheMu.Unlock()
 }
 
