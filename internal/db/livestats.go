@@ -103,15 +103,16 @@ func (s *liveStatsState) note(record UsageRecord, now time.Time) {
 	s.rollLocked(now)
 
 	total := usageTotal(record)
-	failed := record.Status == nil || *record.Status >= 400
+	status, hasStatus := usageStatus(record)
+	failed := !hasStatus || status >= 400
 
 	s.requests++
 	s.tokens += total
 	if failed {
 		s.errors++
 	}
-	if record.LatencyMs != nil {
-		s.latencySum += *record.LatencyMs
+	if latency, ok := usageLatency(record); ok {
+		s.latencySum += latency
 		s.latencyCount++
 	}
 

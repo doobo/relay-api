@@ -149,7 +149,6 @@ func main() {
 	// Public raw-streaming tunnel: /free/* has deliberately no size limit or
 	// API-key auth in front of it - its bodies are piped unread and its per
 	// config limits are enforced inside the handler while streaming.
-	freeMux := http.NewServeMux()
 	// The relay's copy chunk is process-wide (the pool is shared with the SSE
 	// path), so it is installed before the handler serves anything.
 	if size := routes.SetTunnelCopyBufferSize(cfg.TunnelCopyBufferKB * 1024); size != cfg.TunnelCopyBufferKB*1024 {
@@ -158,8 +157,6 @@ func main() {
 	}
 	tunnelRoutes := routes.NewTunnelRoutes(secrets)
 	tunnelRoutes.SetUsageSample(cfg.TunnelUsageSample)
-	tunnelRoutes.Register(freeMux, "/free")
-	freeMux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { httperr.NotFound(w) })
 
 	// AI task callbacks: a separate mux because these requests authenticate
 	// with a per-task token rather than an API key or the admin session.
@@ -180,7 +177,7 @@ func main() {
 	mux.HandleFunc("/health", handleHealth)
 	mux.Handle("/v1/", v1Handler)
 	mux.Handle("/open/", openHandler)
-	mux.Handle("/free/", freeMux)
+	tunnelRoutes.Register(mux, "/free")
 	mux.Handle("/api/ai/executors/", executorRoot)
 	mux.Handle("/api/ai/", aiTaskHandler)
 	// The admin subtree authenticates every path except login/challenge.

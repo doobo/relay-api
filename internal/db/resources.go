@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"net/url"
 	"sync"
 	"time"
@@ -707,6 +708,14 @@ type APIConfigRow struct {
 	// is dynamic (the handler then renders the full ParsedHeaders map) or when
 	// the row did not come through the enabled-config cache.
 	ParsedHeadersStatic map[string]string `json:"-"`
+	// ParsedHeadersStaticHTTP is ParsedHeadersStatic pre-canonicalised as an
+	// immutable header set. The relay copies its entries by assignment, so a
+	// constant config header costs neither key canonicalisation nor a fresh
+	// value slice per request.
+	ParsedHeadersStaticHTTP http.Header `json:"-"`
+	// ParsedAuthHeader is the cached `Bearer <key>` header value slice for a
+	// config with a stored API key; nil when there is no key.
+	ParsedAuthHeader []string `json:"-"`
 	// ParsedHeadersDynamic reports whether at least one header template needs
 	// the request context. Cached alongside ParsedHeaders so the relay does not
 	// re-scan the template tree on every packet-mode request.

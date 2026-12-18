@@ -2,8 +2,10 @@ package db
 
 import (
 	"encoding/json"
+	"net/http"
 	"sort"
 	"sync"
+	"sync/atomic"
 
 	"relay-api/internal/util"
 )
@@ -16,15 +18,21 @@ func normalizeConfigRoute(route string) string {
 	return "open"
 }
 
-// API-config cache. Route resolution runs on every relay request while the
-// config set only changes through the admin API, so the enabled configs are
-// kept in memory and re-read from SQLite only after a write. This takes the
-// per-request config query off the /free, /open and /v1 hot paths.
+// configSnapshot is one immutable view of the enabled api_configs, compiled
+// and indexed once. Request handlers load the pointer atomically with no lock;
+// only an admin write clears it and the next read rebuilds it.
+type configSnapshot struct {
+	items []APIConfigRow
+	index map[string]*configRouteIndex
+}
+
+// configLoadMu serialises snapshot builds and invalidation, while the hot
+// read path stays lock-free through the atomic pointer above. Serialising
+// invalidation matters: a builder must never publish a snapshot that a write
+// invalidated while the build was in flight.
 var (
-	configCacheMu    sync.RWMutex
-	configCacheItems []APIConfigRow
-	configCacheIndex map[string]*configRouteIndex
-	configCacheValid bool
+	configSnapshotState atomic.Pointer[configSnapshot]
+	configLoadMu        sync.Mutex
 )
 
 // configRouteIndex is the lookup structure for one mount. It is built once when
@@ -38,24 +46,25 @@ type configRouteIndex struct {
 // invalidateAPIConfigCache drops the cached config set; every api_configs write
 // calls it so the next read reloads from SQLite.
 func invalidateAPIConfigCache() {
-	configCacheMu.Lock()
-	configCacheItems = nil
-	configCacheIndex = nil
-	configCacheValid = false
-	configCacheMu.Unlock()
+	configLoadMu.Lock()
+	configSnapshotState.Store(nil)
+	configLoadMu.Unlock()
 }
 
 // enabledAPIConfigs returns the enabled config set and its per-route index,
 // loading both on first use and after any invalidation. The returned slice and
 // index are shared and must be treated as read-only.
 func enabledAPIConfigs() ([]APIConfigRow, map[string]*configRouteIndex, error) {
-	configCacheMu.RLock()
-	if configCacheValid {
-		items, index := configCacheItems, configCacheIndex
-		configCacheMu.RUnlock()
-		return items, index, nil
+	if snapshot := configSnapshotState.Load(); snapshot != nil {
+		return snapshot.items, snapshot.index, nil
 	}
-	configCacheMu.RUnlock()
+
+	configLoadMu.Lock()
+	defer configLoadMu.Unlock()
+	// Another request may have built it while this one waited for the lock.
+	if snapshot := configSnapshotState.Load(); snapshot != nil {
+		return snapshot.items, snapshot.index, nil
+	}
 
 	items, err := ListEnabledAPIConfigs()
 	if err != nil {
@@ -63,11 +72,7 @@ func enabledAPIConfigs() ([]APIConfigRow, map[string]*configRouteIndex, error) {
 	}
 	compileAPIConfigTemplates(items)
 	index := buildConfigIndex(items)
-	configCacheMu.Lock()
-	configCacheItems = items
-	configCacheIndex = index
-	configCacheValid = true
-	configCacheMu.Unlock()
+	configSnapshotState.Store(&configSnapshot{items: items, index: index})
 	return items, index, nil
 }
 
@@ -111,6 +116,11 @@ func compileAPIConfigTemplates(items []APIConfigRow) {
 					// Every header is constant: pre-render once so the relay can
 					// copy these directly instead of rendering each request.
 					config.ParsedHeadersStatic = static
+					staticHTTP := make(http.Header, len(static))
+					for name, value := range static {
+						staticHTTP[http.CanonicalHeaderKey(name)] = []string{value}
+					}
+					config.ParsedHeadersStaticHTTP = staticHTTP
 				}
 			}
 		}
@@ -129,6 +139,7 @@ func compileAPIConfigTemplates(items []APIConfigRow) {
 				config.ParsedKeyErr = err
 			} else {
 				config.ParsedKey = &plaintext
+				config.ParsedAuthHeader = []string{"Bearer " + plaintext}
 			}
 		}
 	}

@@ -65,6 +65,9 @@ func TestAPIConfigCacheCompilesKeyAndURL(t *testing.T) {
 	if config.ParsedKey == nil || *config.ParsedKey != "sk-cached" || config.ParsedKeyErr != nil {
 		t.Fatalf("key not compiled: key=%v err=%v", config.ParsedKey, config.ParsedKeyErr)
 	}
+	if len(config.ParsedAuthHeader) != 1 || config.ParsedAuthHeader[0] != "Bearer sk-cached" {
+		t.Fatalf("auth header not compiled: %#v", config.ParsedAuthHeader)
+	}
 
 	// Rotating the key must be visible on the next resolve, not only after a
 	// restart.
@@ -79,6 +82,9 @@ func TestAPIConfigCacheCompilesKeyAndURL(t *testing.T) {
 	if config.ParsedKey == nil || *config.ParsedKey != "sk-rotated" {
 		t.Fatalf("rotated key not compiled: %v", config.ParsedKey)
 	}
+	if len(config.ParsedAuthHeader) != 1 || config.ParsedAuthHeader[0] != "Bearer sk-rotated" {
+		t.Fatalf("rotated auth header not compiled: %#v", config.ParsedAuthHeader)
+	}
 
 	// A ciphertext that cannot be opened keeps its error; dropping the key
 	// would forward the request without an Authorization header.
@@ -87,8 +93,8 @@ func TestAPIConfigCacheCompilesKeyAndURL(t *testing.T) {
 		t.Fatalf("update broken key: %v", err)
 	}
 	config = resolve(t, "cached")
-	if config.ParsedKey != nil || config.ParsedKeyErr == nil {
-		t.Fatalf("broken key: key=%v err=%v", config.ParsedKey, config.ParsedKeyErr)
+	if config.ParsedKey != nil || config.ParsedAuthHeader != nil || config.ParsedKeyErr == nil {
+		t.Fatalf("broken key: key=%v auth=%#v err=%v", config.ParsedKey, config.ParsedAuthHeader, config.ParsedKeyErr)
 	}
 
 	// A URL that fails the static checks reports the same error the
@@ -219,9 +225,12 @@ func TestAPIConfigCachePreRendersStaticHeaders(t *testing.T) {
 	if cached.ParsedHeadersStatic["X-Static"] != "fixed" || cached.ParsedHeadersStatic["X-Other"] != "also-fixed" {
 		t.Fatalf("static headers = %#v", cached.ParsedHeadersStatic)
 	}
+	if cached.ParsedHeadersStaticHTTP == nil || cached.ParsedHeadersStaticHTTP.Get("X-Static") != "fixed" || cached.ParsedHeadersStaticHTTP.Get("X-Other") != "also-fixed" {
+		t.Fatalf("cached static HTTP headers = %#v", cached.ParsedHeadersStaticHTTP)
+	}
 
 	mixed := resolve(t, "dynamic")
-	if !mixed.ParsedHeadersDynamic || mixed.ParsedHeadersStatic != nil {
-		t.Fatalf("dynamic headers = dynamic:%v static:%#v", mixed.ParsedHeadersDynamic, mixed.ParsedHeadersStatic)
+	if !mixed.ParsedHeadersDynamic || mixed.ParsedHeadersStatic != nil || mixed.ParsedHeadersStaticHTTP != nil {
+		t.Fatalf("dynamic headers = dynamic:%v static:%#v http:%#v", mixed.ParsedHeadersDynamic, mixed.ParsedHeadersStatic, mixed.ParsedHeadersStaticHTTP)
 	}
 }

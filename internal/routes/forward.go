@@ -212,6 +212,7 @@ func (h *ForwardRoutes) handle(w http.ResponseWriter, r *http.Request) {
 		Body:      requestBody,
 		TimeoutMs: timeoutMs,
 		URL:       parsedURL,
+		OwnURL:    true,
 		H2C:       apiConfig.UpstreamH2C,
 	})
 	if err != nil {

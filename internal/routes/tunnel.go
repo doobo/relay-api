@@ -31,6 +31,15 @@ const bodyLimitMarker = "tunnel body exceeds configured limit"
 // errBodyTooLarge is returned by limitedBody once a body crosses its cap.
 var errBodyTooLarge = errors.New(bodyLimitMarker)
 
+// Shared immutable header value slices for the two headers every tunnel sets.
+// Header values are read-only once the request reaches the transport (the
+// client-header fast path already shares client value slices the same way), so
+// reusing them removes per-request slice allocations.
+var (
+	identityEncodingHeaderValue  = []string{"identity"}
+	connectionUpgradeHeaderValue = []string{"Upgrade"}
+)
+
 // TunnelRoutes serves the public /free/* raw streaming tunnel. Unlike the JSON
 // forwarder on /open/*, it never buffers or parses the body: the client stream
 // is piped upstream untouched and the upstream response is piped back the same
@@ -74,16 +83,87 @@ func (h *TunnelRoutes) shouldRecord(status int, errMsg *string) bool {
 	return (seq-1)%uint64(h.usageSample) == 0
 }
 
-// Register mounts the catch-all handler under prefix.
-func (h *TunnelRoutes) Register(mux *http.ServeMux, prefix string) {
-	mux.HandleFunc(prefix+"/{path...}", h.handle)
+// tunnelRecorder owns the per-request state needed to log failures and enqueue
+// a usage row. It is a stack struct with methods instead of a closure: a
+// closure capturing every request local made all of them escape on every
+// successful packet, even when sampling skipped the usage write.
+type tunnelRecorder struct {
+	routes    *TunnelRoutes
+	request   *http.Request
+	requestID string
+	startedAt time.Time
+	apiConfig *db.APIConfigRow
+	parsedURL *url.URL
 }
 
+func (rec *tunnelRecorder) record(status int, errMsg *string) {
+	r := rec.request
+	apiConfig := rec.apiConfig
+	// /free is skipped by the access log so packet-mode traffic stays quiet,
+	// but its failures still have to be visible: log them at the
+	// status-derived level and leave successful tunnels silent.
+	if errMsg != nil || status >= http.StatusBadRequest {
+		attrs := []slog.Attr{
+			slog.String("request_id", rec.requestID),
+			slog.String("config", apiConfig.Name),
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.Int("status", status),
+			slog.Int64("latency_ms", time.Since(rec.startedAt).Milliseconds()),
+			slog.String("client_ip", util.ClientIP(r)),
+		}
+		if errMsg != nil {
+			attrs = append(attrs, slog.String("error", *errMsg))
+		}
+		slog.LogAttrs(r.Context(), logging.LevelForStatus(status), "tunnel request failed", attrs...)
+	}
+	if !rec.routes.shouldRecord(status, errMsg) {
+		return
+	}
+	configID := apiConfig.ID
+	latency := time.Since(rec.startedAt).Milliseconds()
+	ip := util.ClientIP(r)
+	flags := db.UsageFlagAPIConfigID | db.UsageFlagClientIP | db.UsageFlagLatencyMs | db.UsageFlagStatus
+	var target string
+	if rec.parsedURL != nil {
+		target = rec.parsedURL.Scheme + "://" + rec.parsedURL.Host + rec.parsedURL.Path
+		flags |= db.UsageFlagTargetURL
+	}
+	db.RecordUsageAsync(db.UsageRecord{
+		RequestID:        rec.requestID,
+		Kind:             "api",
+		Stream:           true,
+		Error:            errMsg,
+		ValueFlags:       flags,
+		APIConfigIDValue: configID,
+		TargetURLValue:   target,
+		LatencyMsValue:   latency,
+		StatusValue:      status,
+		ClientIPValue:    ip,
+	})
+}
+
+// Register mounts the catch-all handler under prefix. The handler is attached
+// to a plain subtree pattern, so a tunnel request takes one ServeMux match
+// instead of matching the root mount and then a second tunnel mux.
+func (h *TunnelRoutes) Register(mux *http.ServeMux, prefix string) {
+	base := strings.TrimRight(prefix, "/")
+	mux.HandleFunc(base+"/", func(w http.ResponseWriter, r *http.Request) {
+		configPath := strings.Trim(strings.TrimPrefix(r.URL.Path, base), "/")
+		h.handlePath(w, r, configPath)
+	})
+}
+
+// handle keeps the PathValue-based entry point for callers that mount this
+// handler through a wildcard pattern instead of Register.
 func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
+	h.handlePath(w, r, strings.Trim(r.PathValue("path"), "/"))
+}
+
+func (h *TunnelRoutes) handlePath(w http.ResponseWriter, r *http.Request, configPath string) {
 	requestID := middleware.RequestID(r.Context())
 	startedAt := time.Now()
 
-	configPath := strings.Trim(r.PathValue("path"), "/")
 	metrics.TunnelActive.Add(1)
 	defer metrics.TunnelActive.Add(-1)
 	apiConfig, rest, err := db.ResolveAPIConfig(configPath, "free")
@@ -101,52 +181,15 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The target URL and client IP are only needed for the usage row. Resolve
-	// them after sampling so the common un-sampled packet-mode request does not
-	// pay for a ClientIP parse and a scheme://host/path concatenation.
-	var parsedURL *url.URL
-	record := func(status int, errMsg *string) {
-		// /free is skipped by the access log so packet-mode traffic stays
-		// quiet, but its failures still have to be visible: log them at the
-		// status-derived level and leave successful tunnels silent.
-		if errMsg != nil || status >= http.StatusBadRequest {
-			attrs := []slog.Attr{
-				slog.String("request_id", requestID),
-				slog.String("config", apiConfig.Name),
-				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", status),
-				slog.Int64("latency_ms", time.Since(startedAt).Milliseconds()),
-				slog.String("client_ip", util.ClientIP(r)),
-			}
-			if errMsg != nil {
-				attrs = append(attrs, slog.String("error", *errMsg))
-			}
-			slog.LogAttrs(r.Context(), logging.LevelForStatus(status), "tunnel request failed", attrs...)
-		}
-		if !h.shouldRecord(status, errMsg) {
-			return
-		}
-		configID := apiConfig.ID
-		latency := time.Since(startedAt).Milliseconds()
-		ip := util.ClientIP(r)
-		var target *string
-		if parsedURL != nil {
-			value := parsedURL.Scheme + "://" + parsedURL.Host + parsedURL.Path
-			target = &value
-		}
-		db.RecordUsageAsync(db.UsageRecord{
-			RequestID:   requestID,
-			APIKeyID:    nil,
-			Kind:        "api",
-			APIConfigID: &configID,
-			TargetURL:   target,
-			LatencyMs:   &latency,
-			Status:      &status,
-			Stream:      true,
-			Error:       errMsg,
-			ClientIP:    &ip,
-		})
+	// The target URL and client IP are only needed for failures and sampled
+	// usage rows; the recorder resolves them lazily so the common un-sampled
+	// packet does not pay for a ClientIP parse or URL concatenation.
+	recorder := tunnelRecorder{
+		routes:    h,
+		request:   r,
+		requestID: requestID,
+		startedAt: startedAt,
+		apiConfig: apiConfig,
 	}
 
 	// The client verb is always forwarded as-is: a tunnel pins no method, or the
@@ -187,12 +230,29 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 	// copy into the request. A config can opt into forwarding the caller's own
 	// Authorization/Cookie/custom headers; otherwise the default filter keeps
 	// this gateway's auth space out of the upstream request.
-	upstreamHeaders := util.ForwardedRequestHeader(r.Header)
-	if apiConfig.PassThroughHeaders {
-		upstreamHeaders = util.PassthroughRequestHeader(r.Header)
+	extraHeaderCapacity := len(staticHeaders) + len(dynamicTemplates) + 2
+	if apiConfig.APIKey != nil && *apiConfig.APIKey != "" {
+		extraHeaderCapacity++
 	}
-	for key, value := range staticHeaders {
-		upstreamHeaders.Set(key, value)
+	if upgradeRequest {
+		extraHeaderCapacity += 2
+	}
+	var upstreamHeaders http.Header
+	if apiConfig.PassThroughHeaders {
+		upstreamHeaders = util.PassthroughRequestHeaderCapacity(r.Header, extraHeaderCapacity)
+	} else {
+		upstreamHeaders = util.ForwardedRequestHeaderCapacity(r.Header, extraHeaderCapacity)
+	}
+	if apiConfig.ParsedHeadersStaticHTTP != nil {
+		// Static config headers are pre-canonicalised and their value slices
+		// are immutable, so merging them is a plain map assignment.
+		for key, values := range apiConfig.ParsedHeadersStaticHTTP {
+			upstreamHeaders[key] = values
+		}
+	} else {
+		for key, value := range staticHeaders {
+			upstreamHeaders.Set(key, value)
+		}
 	}
 	for key, template := range dynamicTemplates {
 		upstreamHeaders.Set(key, asString(template.Render(templateContext)))
@@ -200,21 +260,23 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 	// Never negotiate compression on a tunnel: a compressed upstream stream
 	// would have to be decompressed (and thus buffered) on the way back, which
 	// breaks long-lived protocols and can re-encode bytes the client expects
-	// verbatim.
-	upstreamHeaders.Set("accept-encoding", "identity")
-	upstreamHeaders.Set("x-request-id", requestID)
+	// verbatim. The canonical keys avoid Header.Set's per-request key/slice
+	// allocations.
+	upstreamHeaders["Accept-Encoding"] = identityEncodingHeaderValue
+	upstreamHeaders["X-Request-Id"] = []string{requestID}
 
 	if upgradeRequest {
 		// Connection and Upgrade are hop-by-hop and dropped by both header
 		// filters, but a 101 handshake cannot happen without them. The client's
 		// requested protocol wins over any config header: replacing it would
 		// make the handshake invalid.
-		upstreamHeaders.Set("Connection", "Upgrade")
-		upstreamHeaders.Set("Upgrade", r.Header.Get("Upgrade"))
+		upstreamHeaders["Connection"] = connectionUpgradeHeaderValue
+		upstreamHeaders["Upgrade"] = []string{r.Header.Get("Upgrade")}
 	}
 
 	// Stored config keys are encrypted at rest; upstream needs plaintext. The
-	// cache decrypts them once when the config set loads (see configAPIKey).
+	// cache decrypts them once when the config set loads (see configAPIKey)
+	// and caches the immutable Authorization value slice too.
 	if apiConfig.APIKey != nil && *apiConfig.APIKey != "" {
 		plaintext, err := configAPIKey(h.secrets, apiConfig)
 		if err != nil {
@@ -224,20 +286,24 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 		// A config header named authorization wins over the stored key.
 		if plaintext != "" {
 			if _, exists := upstreamHeaders["Authorization"]; !exists {
-				upstreamHeaders.Set("authorization", "Bearer "+plaintext)
+				if apiConfig.ParsedAuthHeader != nil {
+					upstreamHeaders["Authorization"] = apiConfig.ParsedAuthHeader
+				} else {
+					upstreamHeaders["Authorization"] = []string{"Bearer " + plaintext}
+				}
 			}
 		}
 	}
 
-	parsedURL, err = configUpstreamURL(apiConfig)
+	recorder.parsedURL, err = configUpstreamURL(apiConfig)
 	if err != nil {
 		invalidRequest(w, err.Error())
 		return
 	}
 	if rest != "" {
-		parsedURL.Path = strings.TrimRight(parsedURL.Path, "/") + "/" + rest
+		recorder.parsedURL.Path = strings.TrimRight(recorder.parsedURL.Path, "/") + "/" + rest
 	}
-	parsedURL.RawQuery = r.URL.RawQuery
+	recorder.parsedURL.RawQuery = r.URL.RawQuery
 
 	// Raw body passthrough: the client stream is handed upstream untouched, so
 	// nothing is buffered, decoded as text, or JSON-parsed. The size cap is
@@ -256,7 +322,7 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 		// Fast reject when the declared size already exceeds the cap.
 		if maxBodyBytes > 0 && r.ContentLength > maxBodyBytes {
 			message := "request body too large"
-			record(http.StatusBadRequest, &message)
+			recorder.record(http.StatusBadRequest, &message)
 			writeTooLarge(w, apiConfig.StreamMaxBodyMb)
 			return
 		}
@@ -292,7 +358,8 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 		HeaderTimeoutMs:   apiConfig.StreamTimeoutMs,
 		BodyIdleTimeoutMs: apiConfig.StreamTimeoutMs,
 		IdleTimeoutMs:     apiConfig.StreamTimeoutMs,
-		URL:               parsedURL,
+		URL:               recorder.parsedURL,
+		OwnURL:            true,
 		H2C:               apiConfig.UpstreamH2C && !upgradeRequest,
 		ForceHTTP1:        upgradeRequest,
 	})
@@ -302,23 +369,23 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 			// aborted call is still recorded (499), so a dead tunnel leaves a
 			// trace instead of silently vanishing from the usage log.
 			message := "client disconnected"
-			record(499, &message)
+			recorder.record(499, &message)
 			w.WriteHeader(499)
 			return
 		}
 		message := err.Error()
 		tooLargeError := (limited != nil && limited.exceeded) || strings.Contains(message, bodyLimitMarker)
 		if tooLargeError {
-			record(http.StatusBadRequest, &message)
+			recorder.record(http.StatusBadRequest, &message)
 			writeTooLarge(w, apiConfig.StreamMaxBodyMb)
 			return
 		}
 		if errors.Is(err, util.ErrUpstreamTimeout) {
-			record(http.StatusGatewayTimeout, &message)
+			recorder.record(http.StatusGatewayTimeout, &message)
 			httperr.Write(w, http.StatusGatewayTimeout, "Upstream request timed out", "upstream_error", "upstream_timeout")
 			return
 		}
-		record(http.StatusBadGateway, &message)
+		recorder.record(http.StatusBadGateway, &message)
 		httperr.Write(w, http.StatusBadGateway, message, "upstream_error", "upstream_error")
 		return
 	}
@@ -329,17 +396,17 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 	if upgradeRequest && response.StatusCode == http.StatusSwitchingProtocols {
 		err := serveUpgraded(w, response, requestID)
 		if err == nil {
-			record(http.StatusSwitchingProtocols, nil)
+			recorder.record(http.StatusSwitchingProtocols, nil)
 			return
 		}
 		message := err.Error()
 		if errors.Is(err, errUpgradeUnsupported) {
 			// Nothing was hijacked yet, so the client can still receive a
 			// proper error response.
-			record(http.StatusNotImplemented, &message)
+			recorder.record(http.StatusNotImplemented, &message)
 			httperr.Write(w, http.StatusNotImplemented, message, "invalid_request_error", "upgrade_unsupported")
 		} else {
-			record(http.StatusBadGateway, &message)
+			recorder.record(http.StatusBadGateway, &message)
 		}
 		_ = response.Body.Close()
 		return
@@ -381,7 +448,7 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 	forwardTrailers(w, response.Trailer, declaredTrailers)
 	switch {
 	case copyErr == nil:
-		record(response.StatusCode, nil)
+		recorder.record(response.StatusCode, nil)
 	case r.Context().Err() != nil, errors.Is(copyErr, errClientDisconnected):
 		// The client closed the stream (or its write failed) while the response
 		// was being relayed. Cancelling the request also cancels the upstream
@@ -395,9 +462,9 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 		// 499, mirroring the pre-header disconnect path above.
 		message := fmt.Sprintf("client disconnected after %d bytes", written)
 		if written > 0 {
-			record(response.StatusCode, &message)
+			recorder.record(response.StatusCode, &message)
 		} else {
-			record(499, &message)
+			recorder.record(499, &message)
 		}
 	case errors.Is(copyErr, util.ErrUpstreamTimeout), errors.Is(copyErr, context.DeadlineExceeded):
 		// A timeout that fires mid-stream arrives here as a body read error;
@@ -406,12 +473,12 @@ func (h *TunnelRoutes) handle(w http.ResponseWriter, r *http.Request) {
 		if !strings.Contains(message, "timeout") {
 			message = fmt.Sprintf("%v after %dms", util.ErrUpstreamTimeout, apiConfig.StreamTimeoutMs)
 		}
-		record(http.StatusGatewayTimeout, &message)
+		recorder.record(http.StatusGatewayTimeout, &message)
 	default:
 		// A read/reset failure that is not a timeout is an upstream failure,
 		// not a gateway timeout: 502 identifies the side that broke.
 		message := copyErr.Error()
-		record(http.StatusBadGateway, &message)
+		recorder.record(http.StatusBadGateway, &message)
 	}
 }
 
@@ -636,6 +703,14 @@ func copyAndFlush(w http.ResponseWriter, src io.Reader) (int64, error) {
 // alive, while a write that makes no progress for the configured interval fails
 // and closes the tunnel. HTTP/2 does not need this: HTTP2Config.WriteByteTimeout
 // already closes a connection whose writes stop making progress.
+type writeDeadlineSetter interface {
+	SetWriteDeadline(time.Time) error
+}
+
+type responseUnwrapper interface {
+	Unwrap() http.ResponseWriter
+}
+
 type tunnelWriteDeadlineWriter struct {
 	http.ResponseWriter
 	controller *http.ResponseController
@@ -645,25 +720,49 @@ type tunnelWriteDeadlineWriter struct {
 func newTunnelWriteDeadlineWriter(w http.ResponseWriter, timeout time.Duration) *tunnelWriteDeadlineWriter {
 	return &tunnelWriteDeadlineWriter{
 		ResponseWriter: w,
-		controller:     http.NewResponseController(w),
 		timeout:        timeout,
 	}
 }
 
+func (w *tunnelWriteDeadlineWriter) setWriteDeadline(deadline time.Time) {
+	// net/http's server response implements SetWriteDeadline directly; skip
+	// constructing a ResponseController (and its per-call interface walk) on
+	// the hot path. Only wrapped writers that expose Unwrap can still reach an
+	// underlying implementation through ResponseController.
+	if setter, ok := w.ResponseWriter.(writeDeadlineSetter); ok {
+		_ = setter.SetWriteDeadline(deadline)
+		return
+	}
+	if _, ok := w.ResponseWriter.(responseUnwrapper); !ok {
+		return
+	}
+	if w.controller == nil {
+		w.controller = http.NewResponseController(w.ResponseWriter)
+	}
+	_ = w.controller.SetWriteDeadline(deadline)
+}
+
 func (w *tunnelWriteDeadlineWriter) Write(p []byte) (int, error) {
-	_ = w.controller.SetWriteDeadline(time.Now().Add(w.timeout))
+	w.setWriteDeadline(time.Now().Add(w.timeout))
 	return w.ResponseWriter.Write(p)
 }
 
 // Flush keeps the wrapper an http.Flusher so copyAndFlush still streams.
 func (w *tunnelWriteDeadlineWriter) Flush() {
+	if flusher, ok := w.ResponseWriter.(http.Flusher); ok {
+		flusher.Flush()
+		return
+	}
+	if w.controller == nil {
+		w.controller = http.NewResponseController(w.ResponseWriter)
+	}
 	_ = w.controller.Flush()
 }
 
 // clear removes the deadline so a reused keep-alive connection does not inherit
 // this response's limit.
 func (w *tunnelWriteDeadlineWriter) clear() {
-	_ = w.controller.SetWriteDeadline(time.Time{})
+	w.setWriteDeadline(time.Time{})
 }
 
 // errUpgradeUnsupported marks a protocol upgrade the current connection cannot
@@ -726,11 +825,11 @@ func serveUpgraded(w http.ResponseWriter, response *http.Response, requestID str
 	go func() {
 		// The bufio.Reader may already hold bytes the client sent right after
 		// the handshake, so read through it rather than from the raw conn.
-		_, _ = io.Copy(upgraded, bufrw.Reader)
+		copyUpgraded(upgraded, bufrw.Reader)
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(clientConn, upgraded)
+		copyUpgraded(clientConn, upgraded)
 		done <- struct{}{}
 	}()
 	<-done
@@ -740,6 +839,32 @@ func serveUpgraded(w http.ResponseWriter, response *http.Response, requestID str
 	_ = upgraded.Close()
 	<-done
 	return nil
+}
+
+// upgradeCopyBufferSize matches io.Copy's internal buffer size. The pool only
+// backs the generic fallback: net.TCPConn and bufio.Reader expose
+// ReaderFrom/WriterTo, which keep the zero-copy/sendfile paths intact.
+const upgradeCopyBufferSize = 32 * 1024
+
+var upgradeCopyBufferPool = sync.Pool{
+	New: func() any {
+		buffer := make([]byte, upgradeCopyBufferSize)
+		return &buffer
+	},
+}
+
+func copyUpgraded(dst io.Writer, src io.Reader) {
+	if readerFrom, ok := dst.(io.ReaderFrom); ok {
+		_, _ = readerFrom.ReadFrom(src)
+		return
+	}
+	if writerTo, ok := src.(io.WriterTo); ok {
+		_, _ = writerTo.WriteTo(dst)
+		return
+	}
+	buffer := upgradeCopyBufferPool.Get().(*[]byte)
+	_, _ = io.CopyBuffer(dst, src, *buffer)
+	upgradeCopyBufferPool.Put(buffer)
 }
 
 // writeSwitchingProtocols writes the 101 status line and the upstream headers.

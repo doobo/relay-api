@@ -197,9 +197,13 @@ type FetchOptions struct {
 	BodyIdleTimeoutMs int
 	// URL, when set, is used directly instead of parsing rawURL. Callers that
 	// already hold a parsed URL (a cached provider base, or a validated config
-	// target) skip url.Parse on every request. The value is copied, so callers
-	// may reuse theirs.
+	// target) skip url.Parse on every request. Unless OwnURL is set the value
+	// is copied, so callers may reuse theirs.
 	URL *url.URL
+	// OwnURL transfers ownership of URL to this call: the request installs the
+	// pointer directly instead of cloning the URL. Set it only for a fresh
+	// per-request URL (tunnel/forward config targets, provider endpoints).
+	OwnURL bool
 	// ContentLength, when > 0, declares the body length so the upstream sees a
 	// Content-Length instead of Transfer-Encoding: chunked. A relayed client
 	// body already carries its length in Request.ContentLength, but the generic
@@ -246,14 +250,25 @@ func FetchUpstream(ctx context.Context, rawURL string, opts FetchOptions) (*http
 		requestCtx, cancel = context.WithCancel(ctx)
 	}
 
-	// The header deadline is a plain timer, not a context deadline: it must be
-	// stopped the moment headers arrive so a long stream is not cut off.
-	var headerTimer *time.Timer
-	if opts.TimeoutMs <= 0 && opts.HeaderTimeoutMs > 0 {
-		headerTimer = time.AfterFunc(
-			time.Duration(opts.HeaderTimeoutMs)*time.Millisecond,
-			cancel,
-		)
+	// One watchdog timer covers both the wait for response headers and the
+	// response body's idle timeout: once headers arrive the same timer is
+	// re-armed for the body instead of allocating a second timer per request.
+	// A zero overall TimeoutMs is the streaming-only path; TimeoutMs > 0 keeps
+	// using the context deadline.
+	var (
+		watch         *streamWatchdog
+		headerStarted bool
+		idleTimeout   time.Duration
+	)
+	if opts.TimeoutMs <= 0 && (opts.HeaderTimeoutMs > 0 || opts.IdleTimeoutMs > 0) {
+		watch = &streamWatchdog{cancel: cancel}
+		if opts.HeaderTimeoutMs > 0 {
+			headerStarted = true
+			watch.arm(time.Duration(opts.HeaderTimeoutMs) * time.Millisecond)
+		}
+		if opts.IdleTimeoutMs > 0 {
+			idleTimeout = time.Duration(opts.IdleTimeoutMs) * time.Millisecond
+		}
 	}
 
 	// The upload timer must cover do itself: a stalled body blocks RoundTrip
@@ -272,6 +287,9 @@ func FetchUpstream(ctx context.Context, rawURL string, opts FetchOptions) (*http
 		// reported as a timeout rather than as a generic request failure.
 		bodyIdle.Stop()
 		if bodyIdle.Fired() {
+			if watch != nil {
+				watch.stop()
+			}
 			cancel()
 			if response != nil && response.Body != nil {
 				_ = response.Body.Close()
@@ -279,17 +297,25 @@ func FetchUpstream(ctx context.Context, rawURL string, opts FetchOptions) (*http
 			return nil, fmt.Errorf("%w while sending request body after %dms", ErrUpstreamTimeout, opts.BodyIdleTimeoutMs)
 		}
 	}
-	if headerTimer != nil && !headerTimer.Stop() && ctx.Err() == nil {
-		// The header timer fired (or was firing) while the request was still in
-		// flight. Treat it as an upstream timeout rather than handing back a
-		// body whose context is already cancelled.
-		cancel()
-		if response != nil && response.Body != nil {
-			_ = response.Body.Close()
+	if headerStarted {
+		if !watch.stopHeader() {
+			watch.phase.Store(watchPhaseDone)
+			if ctx.Err() == nil {
+				// The header timer fired (or was firing) while the request was
+				// still in flight. Treat it as an upstream timeout rather than
+				// handing back a body whose context is already cancelled.
+				cancel()
+				if response != nil && response.Body != nil {
+					_ = response.Body.Close()
+				}
+				return nil, fmt.Errorf("%w after %dms", ErrUpstreamTimeout, opts.HeaderTimeoutMs)
+			}
 		}
-		return nil, fmt.Errorf("%w after %dms", ErrUpstreamTimeout, opts.HeaderTimeoutMs)
 	}
 	if err != nil {
+		if watch != nil {
+			watch.stop()
+		}
 		cancel()
 		if opts.TimeoutMs > 0 && requestCtx.Err() == context.DeadlineExceeded && ctx.Err() == nil {
 			return nil, fmt.Errorf("%w after %dms", ErrUpstreamTimeout, opts.TimeoutMs)
@@ -297,54 +323,107 @@ func FetchUpstream(ctx context.Context, rawURL string, opts FetchOptions) (*http
 		return nil, err
 	}
 	if response.Body == nil {
+		if watch != nil {
+			watch.stop()
+		}
 		cancel()
 		return response, nil
 	}
 	body := response.Body
-	if opts.TimeoutMs <= 0 && opts.IdleTimeoutMs > 0 {
-		body = newIdleTimeoutBody(body, cancel, time.Duration(opts.IdleTimeoutMs)*time.Millisecond)
+	if opts.TimeoutMs <= 0 && idleTimeout > 0 && watch != nil {
+		watch.phase.Store(watchPhaseBody)
+		watch.arm(idleTimeout)
+		body = newIdleTimeoutBody(body, watch, idleTimeout)
+	} else if watch != nil {
+		watch.stop()
 	}
 	response.Body = &cancelOnClose{ReadCloser: body, cancel: cancel}
 	return response, nil
 }
 
-// idleTimeoutBody cancels the request when the upstream stops producing body
-// bytes for the configured interval. Resetting on every read (rather than using
-// a single deadline) lets an active long-lived stream outlive the timeout while
-// still reaping one that has silently stalled.
-type idleTimeoutBody struct {
-	io.ReadCloser
-	cancel  context.CancelFunc
-	timeout time.Duration
-	timer   *time.Timer
-	fired   atomic.Bool
+// streamWatchdog owns the single timeout timer shared by the response-header
+// deadline and, once headers arrive, the body idle deadline. phase makes the
+// callback single-shot and tells FetchUpstream/idleTimeoutBody which timeout
+// fired; once a timer fires late in a transition it is treated as done.
+type streamWatchdog struct {
+	cancel    context.CancelFunc
+	phase     atomic.Int32
+	bodyFired atomic.Bool
+	timer     *time.Timer
 }
 
-func newIdleTimeoutBody(body io.ReadCloser, cancel context.CancelFunc, timeout time.Duration) *idleTimeoutBody {
-	idle := &idleTimeoutBody{ReadCloser: body, cancel: cancel, timeout: timeout}
-	idle.timer = time.AfterFunc(timeout, func() {
-		idle.fired.Store(true)
-		cancel()
-	})
-	return idle
+const (
+	watchPhaseHeader int32 = iota
+	watchPhaseBody
+	watchPhaseDone
+)
+
+func (w *streamWatchdog) arm(timeout time.Duration) {
+	if w.timer == nil {
+		w.timer = time.AfterFunc(timeout, w.onTimeout)
+		return
+	}
+	w.timer.Reset(timeout)
+}
+
+func (w *streamWatchdog) onTimeout() {
+	switch w.phase.Swap(watchPhaseDone) {
+	case watchPhaseHeader:
+		w.cancel()
+	case watchPhaseBody:
+		w.bodyFired.Store(true)
+		w.cancel()
+	}
+}
+
+// stopHeader disarms the header timer if it has not fired. A false return means
+// the timer expired (or its callback is about to run) and the caller must treat
+// the request as a header timeout.
+func (w *streamWatchdog) stopHeader() bool {
+	if w.timer == nil || w.timer.Stop() {
+		w.phase.Store(watchPhaseDone)
+		return true
+	}
+	return false
+}
+
+func (w *streamWatchdog) stop() {
+	w.phase.Store(watchPhaseDone)
+	if w.timer != nil {
+		w.timer.Stop()
+	}
+}
+
+// idleTimeoutBody resets the shared watchdog on every body read/write. When it
+// fires, cancellation makes the pending read fail and the body reports
+// ErrUpstreamTimeout instead of a generic cancellation error.
+type idleTimeoutBody struct {
+	io.ReadCloser
+	watch   *streamWatchdog
+	timeout time.Duration
+}
+
+func newIdleTimeoutBody(body io.ReadCloser, watch *streamWatchdog, timeout time.Duration) *idleTimeoutBody {
+	return &idleTimeoutBody{ReadCloser: body, watch: watch, timeout: timeout}
 }
 
 func (b *idleTimeoutBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p)
-	if b.fired.Load() {
+	if b.watch.bodyFired.Load() {
+		b.watch.stop()
 		return n, fmt.Errorf("%w after %dms", ErrUpstreamTimeout, b.timeout.Milliseconds())
 	}
 	if n > 0 {
-		b.timer.Reset(b.timeout)
+		b.watch.timer.Reset(b.timeout)
 	}
 	if err != nil {
-		b.timer.Stop()
+		b.watch.stop()
 	}
 	return n, err
 }
 
 func (b *idleTimeoutBody) Close() error {
-	b.timer.Stop()
+	b.watch.stop()
 	return b.ReadCloser.Close()
 }
 
@@ -359,15 +438,16 @@ func (b *idleTimeoutBody) Write(p []byte) (int, error) {
 	if !ok {
 		return 0, io.ErrClosedPipe
 	}
-	if b.fired.Load() {
+	if b.watch.bodyFired.Load() {
+		b.watch.stop()
 		return 0, fmt.Errorf("%w after %dms", ErrUpstreamTimeout, b.timeout.Milliseconds())
 	}
 	n, err := writer.Write(p)
 	if n > 0 {
-		b.timer.Reset(b.timeout)
+		b.watch.timer.Reset(b.timeout)
 	}
 	if err != nil {
-		b.timer.Stop()
+		b.watch.stop()
 	}
 	return n, err
 }
@@ -462,7 +542,7 @@ func do(ctx context.Context, rawURL string, opts FetchOptions) (*http.Response, 
 		err     error
 	)
 	if opts.URL != nil {
-		request = newRequestWithURL(ctx, opts.Method, opts.URL, opts.Body)
+		request = newRequestWithURL(ctx, opts.Method, opts.URL, opts.Body, opts.OwnURL)
 	} else {
 		request, err = http.NewRequestWithContext(ctx, opts.Method, rawURL, opts.Body)
 		if err != nil {
@@ -475,11 +555,22 @@ func do(ctx context.Context, rawURL string, opts FetchOptions) (*http.Response, 
 	if opts.ContentLength > 0 {
 		request.ContentLength = opts.ContentLength
 	}
-	for key, value := range opts.Headers {
-		request.Header.Set(key, value)
-	}
-	for key, values := range opts.Header {
-		request.Header[key] = values
+	if opts.Header != nil && len(opts.Headers) == 0 {
+		// FetchOptions.Header is already a per-request header set and its
+		// contract forbids the caller from mutating it while in flight. Using
+		// it directly avoids allocating a second map and copying every entry
+		// on the hot tunnel path.
+		request.Header = opts.Header
+	} else {
+		if request.Header == nil {
+			request.Header = make(http.Header, len(opts.Header)+len(opts.Headers))
+		}
+		for key, values := range opts.Header {
+			request.Header[key] = values
+		}
+		for key, value := range opts.Headers {
+			request.Header.Set(key, value)
+		}
 	}
 	if opts.H2C && request.URL.Scheme == "http" {
 		return h2cClient.Do(request)
@@ -497,16 +588,21 @@ func do(ctx context.Context, rawURL string, opts FetchOptions) (*http.Response, 
 // again, and that parse is otherwise paid on every forwarded request. Body
 // length and replay handling mirror NewRequest for the reader types the relay
 // uses.
-func newRequestWithURL(ctx context.Context, method string, target *url.URL, body io.Reader) *http.Request {
-	u := *target
+func newRequestWithURL(ctx context.Context, method string, target *url.URL, body io.Reader, ownURL bool) *http.Request {
+	var urlPtr *url.URL
+	if ownURL {
+		urlPtr = target
+	} else {
+		u := *target
+		urlPtr = &u
+	}
 	request := &http.Request{
 		Method:     method,
-		URL:        &u,
+		URL:        urlPtr,
 		Proto:      "HTTP/1.1",
 		ProtoMajor: 1,
 		ProtoMinor: 1,
-		Header:     make(http.Header),
-		Host:       u.Host,
+		Host:       urlPtr.Host,
 		Body:       http.NoBody,
 	}
 	if body != nil {
@@ -655,7 +751,18 @@ func ForwardedRequestHeaders(headers http.Header) map[string]string {
 // already parsed. The relay uses it so the tunnel does not allocate an
 // intermediate map[string]string and then copy it again into the request.
 func ForwardedRequestHeader(headers http.Header) http.Header {
-	out := make(http.Header, len(headers))
+	return ForwardedRequestHeaderCapacity(headers, 0)
+}
+
+// ForwardedRequestHeaderCapacity is ForwardedRequestHeader with a map
+// capacity hint for the extra config/framework headers the caller will add.
+// Pre-sizing avoids the map growth a low client-header count would trigger
+// once those headers are inserted.
+func ForwardedRequestHeaderCapacity(headers http.Header, extraCapacity int) http.Header {
+	if extraCapacity < 0 {
+		extraCapacity = 0
+	}
+	out := make(http.Header, len(headers)+extraCapacity)
 	for key, values := range headers {
 		if len(values) == 0 || blockedRequestHeader(key) {
 			continue
@@ -675,7 +782,16 @@ func ForwardedRequestHeader(headers http.Header) http.Header {
 // Accept-Encoding would negotiate a body compression the raw tunnel returns
 // without its Content-Encoding header.
 func PassthroughRequestHeader(headers http.Header) http.Header {
-	out := make(http.Header, len(headers))
+	return PassthroughRequestHeaderCapacity(headers, 0)
+}
+
+// PassthroughRequestHeaderCapacity is PassthroughRequestHeader with a map
+// capacity hint for the headers the caller will add to the result.
+func PassthroughRequestHeaderCapacity(headers http.Header, extraCapacity int) http.Header {
+	if extraCapacity < 0 {
+		extraCapacity = 0
+	}
+	out := make(http.Header, len(headers)+extraCapacity)
 	for key, values := range headers {
 		if len(values) == 0 || transportManaged(key) {
 			continue

@@ -9,6 +9,19 @@ import (
 	"time"
 )
 
+// UsageFlags selects the value-form fields below over the pointer fields.
+// High-frequency callers use them to avoid taking the address of stack locals
+// (which forces one heap allocation per pointer field on the request path).
+type UsageFlags uint8
+
+const (
+	UsageFlagAPIConfigID UsageFlags = 1 << iota
+	UsageFlagTargetURL
+	UsageFlagClientIP
+	UsageFlagLatencyMs
+	UsageFlagStatus
+)
+
 // UsageRecord is one usage_logs row to insert. Nil pointers become NULL.
 type UsageRecord struct {
 	RequestID   string
@@ -27,6 +40,14 @@ type UsageRecord struct {
 	Status       *int
 	Stream       bool
 	Error        *string
+	// Value-form fields selected by ValueFlags. Leave ValueFlags zero to keep
+	// the pointer fields authoritative (the existing callers' contract).
+	ValueFlags       UsageFlags
+	APIConfigIDValue int64
+	TargetURLValue   string
+	ClientIPValue    string
+	LatencyMsValue   int64
+	StatusValue      int
 	// RequestHeaders/UpstreamHeaders are JSON snapshots for the detail view.
 	// Callers that still hold the raw header maps should set HeaderSnapshots
 	// instead so sorting and encoding happen in the batch writer.
@@ -36,6 +57,26 @@ type UsageRecord struct {
 	// invokes it off the request path, and a dropped queue entry skips the
 	// encoding entirely.
 	HeaderSnapshots func() (request, upstream *string)
+}
+
+func usageStatus(record UsageRecord) (int, bool) {
+	if record.ValueFlags&UsageFlagStatus != 0 {
+		return record.StatusValue, true
+	}
+	if record.Status == nil {
+		return 0, false
+	}
+	return *record.Status, true
+}
+
+func usageLatency(record UsageRecord) (int64, bool) {
+	if record.ValueFlags&UsageFlagLatencyMs != 0 {
+		return record.LatencyMsValue, true
+	}
+	if record.LatencyMs == nil {
+		return 0, false
+	}
+	return *record.LatencyMs, true
 }
 
 // usageInsertSQL appends one usage_logs row. The synchronous and asynchronous
@@ -54,12 +95,32 @@ func usageInsertArgs(record UsageRecord, createdAt int64) []any {
 	if record.HeaderSnapshots != nil {
 		requestHeaders, upstreamHeaders = record.HeaderSnapshots()
 	}
+	apiConfigID := nullInt(record.APIConfigID)
+	if record.ValueFlags&UsageFlagAPIConfigID != 0 {
+		apiConfigID = record.APIConfigIDValue
+	}
+	targetURL := nullString(record.TargetURL)
+	if record.ValueFlags&UsageFlagTargetURL != 0 {
+		targetURL = record.TargetURLValue
+	}
+	clientIP := nullString(record.ClientIP)
+	if record.ValueFlags&UsageFlagClientIP != 0 {
+		clientIP = record.ClientIPValue
+	}
+	latencyMs := nullInt(record.LatencyMs)
+	if record.ValueFlags&UsageFlagLatencyMs != 0 {
+		latencyMs = record.LatencyMsValue
+	}
+	status := nullStatus(record.Status)
+	if record.ValueFlags&UsageFlagStatus != 0 {
+		status = record.StatusValue
+	}
 	return []any{
 		record.RequestID, nullInt(record.APIKeyID), record.Kind,
-		nullString(record.Model), nullString(record.Provider), nullInt(record.APIConfigID), nullString(record.TargetURL),
-		nullString(record.ClientIP),
+		nullString(record.Model), nullString(record.Provider), apiConfigID, targetURL,
+		clientIP,
 		record.InputTokens, record.OutputTokens, total,
-		nullInt(record.LatencyMs), nullStatus(record.Status), boolToInt(record.Stream), nullString(record.Error),
+		latencyMs, status, boolToInt(record.Stream), nullString(record.Error),
 		nullString(requestHeaders), nullString(upstreamHeaders),
 		createdAt,
 	}
