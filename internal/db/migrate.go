@@ -177,7 +177,6 @@ VALUES (1, '[]', '[]', 0);
 
 CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_model ON usage_logs(model);
-CREATE INDEX IF NOT EXISTS idx_usage_config ON usage_logs(api_config_id);
 CREATE INDEX IF NOT EXISTS idx_usage_key_created ON usage_logs(api_key_id, created_at);
 -- Status-code filter on the usage page: rare codes (5xx) otherwise scan the
 -- whole table newest-first before finding a match.
@@ -467,7 +466,10 @@ func Migrate(db *sql.DB) error {
 			return err
 		}
 		// Added with the bounded /free defaults.
-		return backfillTunnelDefaults(tx)
+		if err := backfillTunnelDefaults(tx); err != nil {
+			return err
+		}
+		return dropRedundantUsageIndex(tx)
 	}); err != nil {
 		return err
 	}
@@ -671,6 +673,18 @@ func backfillTunnelDefaults(tx *sql.Tx) error {
 	}
 	if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", tunnelDefaultsVersion)); err != nil {
 		return fmt.Errorf("set user_version: %w", err)
+	}
+	return nil
+}
+
+// dropRedundantUsageIndex removes idx_usage_config, which is a leading-column
+// subset of idx_usage_config_cover. Every query it could serve is answered by
+// the cover index, and dropping it saves one index update per usage write.
+// DROP INDEX IF EXISTS is idempotent, so no version marker is needed; the
+// version slot in user_version is already used by backfillTunnelDefaults.
+func dropRedundantUsageIndex(tx *sql.Tx) error {
+	if _, err := tx.Exec(`DROP INDEX IF EXISTS idx_usage_config`); err != nil {
+		return fmt.Errorf("drop redundant idx_usage_config: %w", err)
 	}
 	return nil
 }
