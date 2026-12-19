@@ -10,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -210,6 +211,9 @@ func main() {
 	protocols := new(http.Protocols)
 	protocols.SetHTTP1(true)
 	protocols.SetUnencryptedHTTP2(true)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
 	srv := &http.Server{
 		Addr: ":" + strconv.Itoa(cfg.Port),
 		Handler: middleware.RequestLogWithConfig(middleware.IPAccess(ipAccess)(mux), middleware.AccessLogConfig{
@@ -217,7 +221,11 @@ func main() {
 			Sample:       cfg.AccessLogSample,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       time.Duration(cfg.ServerIdleTimeoutMs) * time.Millisecond,
+		// Requests inherit the shutdown signal so SSE streams and upstream
+		// calls end as soon as shutdown begins, instead of running out the
+		// Shutdown deadline.
+		BaseContext: func(net.Listener) context.Context { return ctx },
+		IdleTimeout: time.Duration(cfg.ServerIdleTimeoutMs) * time.Millisecond,
 		// Request headers are a few KiB in practice; 64 KiB leaves room for
 		// large tokens/cookies without letting a peer make the server buffer
 		// megabytes before authentication.
@@ -241,9 +249,6 @@ func main() {
 	cleanupHour, cleanupMinute := cfg.CleanupHourMinute()
 	stopCleanup := db.StartLogCleanup(cfg.LogRetentionDays, cleanupHour, cleanupMinute)
 	defer stopCleanup()
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 
 	listeners, err := listenReusePort(srv.Addr, cfg.ListenReusePort)
 	if err != nil {
