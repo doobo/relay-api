@@ -402,7 +402,7 @@ main {
   box-shadow: var(--shadow-card);
 }
 
-.panel + .panel {
+.panel:not(.hidden) + .panel {
   margin-top: 28px;
 }
 
@@ -557,7 +557,7 @@ h2 {
     padding: 16px;
   }
 
-  .panel + .panel {
+  .panel:not(.hidden) + .panel {
     margin-top: 22px;
   }
 
