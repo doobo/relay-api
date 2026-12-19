@@ -179,6 +179,9 @@ CREATE INDEX IF NOT EXISTS idx_usage_created ON usage_logs(created_at);
 CREATE INDEX IF NOT EXISTS idx_usage_model ON usage_logs(model);
 CREATE INDEX IF NOT EXISTS idx_usage_config ON usage_logs(api_config_id);
 CREATE INDEX IF NOT EXISTS idx_usage_key_created ON usage_logs(api_key_id, created_at);
+-- Status-code filter on the usage page: rare codes (5xx) otherwise scan the
+-- whole table newest-first before finding a match.
+CREATE INDEX IF NOT EXISTS idx_usage_status_created ON usage_logs(status, created_at, id);
 -- Per-key day-range scans for the weekly/monthly quota windows.
 CREATE INDEX IF NOT EXISTS idx_key_daily_key ON api_key_daily_usage(api_key_id, day);
 -- Covers the all-time per-config aggregate (configs page): every selected
