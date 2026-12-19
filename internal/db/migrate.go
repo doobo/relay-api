@@ -251,10 +251,7 @@ CREATE TABLE IF NOT EXISTS ai_task_runs (
   FOREIGN KEY(task_id) REFERENCES ai_tasks(id)
 );
 
-CREATE INDEX IF NOT EXISTS idx_ai_tasks_project_status
-  ON ai_tasks(project_id, status, updated_at);
-CREATE INDEX IF NOT EXISTS idx_ai_tasks_status_updated
-  ON ai_tasks(status, updated_at);
+` + aiTasksIndexSQL + `
 CREATE INDEX IF NOT EXISTS idx_ai_task_runs_task
   ON ai_task_runs(task_id, created_at);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ai_task_runs_idem
@@ -340,6 +337,18 @@ CREATE TABLE IF NOT EXISTS ai_executor_settings (
   enroll_updated_at INTEGER NOT NULL
 );
 
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_claim
+  ON ai_tasks(status, executor_group, executor_id, priority, created_at);
+`
+
+// aiTasksIndexSQL holds the ai_tasks indexes. The status-4 rebuild drops the
+// table, which drops its indexes, so both schema creation and the rebuild run
+// this same definition.
+const aiTasksIndexSQL = `
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_project_status
+  ON ai_tasks(project_id, status, updated_at);
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_status_updated
+  ON ai_tasks(status, updated_at);
 CREATE INDEX IF NOT EXISTS idx_ai_tasks_claim
   ON ai_tasks(status, executor_group, executor_id, priority, created_at);
 `
@@ -609,14 +618,8 @@ func rebuildAITasksStatusCheck(db *sql.DB) error {
 	if _, err := tx.Exec(`ALTER TABLE ai_tasks_new RENAME TO ai_tasks`); err != nil {
 		return fmt.Errorf("rename ai_tasks: %w", err)
 	}
-	for _, stmt := range []string{
-		`CREATE INDEX IF NOT EXISTS idx_ai_tasks_project_status ON ai_tasks(project_id, status, updated_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_ai_tasks_status_updated ON ai_tasks(status, updated_at)`,
-		`CREATE INDEX IF NOT EXISTS idx_ai_tasks_claim ON ai_tasks(status, executor_group, executor_id, priority, created_at)`,
-	} {
-		if _, err := tx.Exec(stmt); err != nil {
-			return fmt.Errorf("recreate ai_tasks index: %w", err)
-		}
+	if _, err := tx.Exec(aiTasksIndexSQL); err != nil {
+		return fmt.Errorf("recreate ai_tasks indexes: %w", err)
 	}
 	checkRows, err := tx.Query(`PRAGMA foreign_key_check`)
 	if err != nil {

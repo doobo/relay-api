@@ -168,17 +168,24 @@ func ClaimAITask(executor *AIExecutorRow, claimHash, adapter string, lease time.
 		}
 		var taskID int64
 		err := tx.QueryRow(
-			`SELECT id FROM ai_tasks
-			 WHERE status = ?
-			   AND queued = 1
-			   AND current_execution_id IS NULL
-			   AND (
-			     (executor_id IS NOT NULL AND executor_id = ? AND executor_group = ?)
-			     OR
-			     (executor_id IS NULL AND executor_group = ?)
+			`SELECT id FROM (
+			   SELECT * FROM (
+			     SELECT id, priority, created_at FROM ai_tasks
+			     WHERE status = ? AND queued = 1 AND current_execution_id IS NULL
+			       AND executor_id = ? AND executor_group = ?
+			     ORDER BY priority ASC, created_at ASC, id ASC LIMIT 1
 			   )
+			   UNION ALL
+			   SELECT * FROM (
+			     SELECT id, priority, created_at FROM ai_tasks
+			     WHERE status = ? AND queued = 1 AND current_execution_id IS NULL
+			       AND executor_id IS NULL AND executor_group = ?
+			     ORDER BY priority ASC, created_at ASC, id ASC LIMIT 1
+			   )
+			 )
 			 ORDER BY priority ASC, created_at ASC, id ASC LIMIT 1`,
-			AITaskStatusInit, executor.ID, executor.GroupName, executor.GroupName,
+			AITaskStatusInit, executor.ID, executor.GroupName,
+			AITaskStatusInit, executor.GroupName,
 		).Scan(&taskID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
